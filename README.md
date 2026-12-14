@@ -5,7 +5,8 @@ show the server's prices and totals, and send the shopper to the hosted pay
 page to check out.
 
 - **`@bookingbutler/store`**: the framework-free core. A typed client for the
-  public store API, an observable cart kept in `localStorage`, debounced
+  public store API, an observable cart kept in `localStorage` and saved to
+  the server as a stored cart, debounced
   newest-wins quoting, error classification and display formatting. Zero
   runtime dependencies, nothing touched at import time (SSR-safe).
 - **`@bookingbutler/store/react`**: hooks and accessible, unstyled components
@@ -46,6 +47,16 @@ What this means for your code:
 
 - Show `quote.lines[i].amountCents`, `quote.subtotalCents`, `quote.totalCents`,
   `quote.dueNowCents`. Never `unitAmountCents * quantity`.
+- **The server prices the cart as a whole.** The lines of one listing count
+  together for quantity breaks (six S and six 2XL are priced as 12), an
+  add-on is charged for the listing's items, and setup fees come back as
+  lines of their own after the cart's (`kind: "setup"`). `quote.lines[i]`
+  answers the cart's i-th line up to `cart.lines.length`; draw the rest as
+  rows of their own (`view.extraLines`). After any change, redraw every line
+  of that listing from the new quote (`quoteView` drops them all meanwhile).
+- **`unitAmountCents` on a price can be 0 and not mean free** (a price on a
+  pricing matrix). For a listing show `priceText(price)` ("from $9.40", from
+  `fromCents`); for a cart line, the quote's `lines[i].unitAmountCents`.
 - Until the quote answers, show "working it out". After a failed quote, show
   no figures (the hooks' `quote` is `undefined` and `failed` is `true`).
 - While shopping, quote **without** `includeTax`. At the checkout step, once
@@ -63,8 +74,8 @@ What this means for your code:
   not one per pause. Never ask again for a request already answered
   (`createQuoter({ reuseAnswers: true })`). `useCheckout` and `<Checkout>` do
   all of this.
-- Checkout lines are `{ listingId, priceId, quantity, size?, fields? }`. Never
-  product ids or amounts. `checkoutRequest()` builds them.
+- Checkout lines are `{ listingId, priceId, quantity, size?, rateColumn?,
+fields? }`. Never product ids or amounts. `checkoutRequest()` builds them.
 
 The test suite has a tripwire (`tests/core/no-client-math.test.ts`) that fails
 on `…Cents *`, `+ …Cents` and the like anywhere in `src/`.
@@ -201,20 +212,20 @@ export function MiniShop() {
 }
 ```
 
-| Hook                                    | Gives                                                                                            |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `useStore()`                            | the store (name, description, categories, tags, `closed`)                                        |
-| `useListings(params, opts)`             | a page of listings (`q`, `categoryId`, `tagId`, `limit`), `loadMore`, `hasMore`                  |
-| `useListing(id)`                        | one listing with options, prices and its form; `notFound` on 404                                 |
-| `useListingSelection(listing)`          | option choice, size draft, quantity, answers, uploads, `add()`: everything `ListingDetail` draws |
-| `useListingQuote({...})`                | the server's price for one line at a size and quantity, before it is in the cart                 |
-| `useCart()`                             | the cart and `add / setQuantity / setSize / setAnswers / remove / clear`                         |
-| `useCartQuote()`                        | the goods quote: per-line `amountCents`, `subtotalCents`, due today (one request per page)       |
-| `useShippingOptions({address})`         | delivery options for the cart and address (debounced)                                            |
-| `useCheckoutQuote({shipping, enabled})` | the taxed quote; pass `enabled: false` until delivery is chosen                                  |
-| `useCheckout()`                         | the whole checkout: contact, address, method, both quotes, validation, `submit()`                |
-| `useReceiptDownload({token, order?})`   | an order's receipt: `available`, `downloading`, `error`, `download()`                            |
-| `useStoreClient()`                      | the raw typed client                                                                             |
+| Hook                                    | Gives                                                                                                      |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `useStore()`                            | the store (name, description, categories, tags, `closed`)                                                  |
+| `useListings(params, opts)`             | a page of listings (`q`, `categoryId`, `tagId`, `limit`), `loadMore`, `hasMore`                            |
+| `useListing(id)`                        | one listing with options, prices and its form; `notFound` on 404                                           |
+| `useListingSelection(listing)`          | option choice, size draft, quantity, answers, uploads, `add()`: everything `ListingDetail` draws           |
+| `useListingQuote({...})`                | the server's price for one line (and its add-ons) at a size, quantity and column, before it is in the cart |
+| `useCart()`                             | the cart and `add / addMany / setQuantity / setSize / setAnswers / remove / clear`                         |
+| `useCartQuote()`                        | the goods quote: per-line `amountCents`, `subtotalCents`, due today (one request per page)                 |
+| `useShippingOptions({address})`         | delivery options for the cart and address (debounced)                                                      |
+| `useCheckoutQuote({shipping, enabled})` | the taxed quote; pass `enabled: false` until delivery is chosen                                            |
+| `useCheckout()`                         | the whole checkout: contact, address, method, both quotes, validation, `submit()`                          |
+| `useReceiptDownload({token, order?})`   | an order's receipt: `available`, `downloading`, `error`, `download()`                                      |
+| `useStoreClient()`                      | the raw typed client                                                                                       |
 
 ## Vanilla JavaScript
 
@@ -230,11 +241,13 @@ No framework, no build step: the core is one ES module with no imports.
     cardPriceText,
     checkoutRequest,
     redirectToCheckout,
-  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.1.0/dist/index.js";
+  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.2.0/dist/index.js";
 
   const client = createStoreClient({ storeId: "…", baseUrl: "https://…" });
-  const cart = createCart({ storeId: client.storeId });
+  const cart = createCart({ storeId: client.storeId, client });
   const quoter = createQuoter({ client });
+  cart.reload(); // the stored cart: was it ordered?
+  addEventListener("pageshow", (e) => e.persisted && cart.reload());
 
   const { listings } = await client.listListings({ limit: 24 });
   // … draw listings with cardPriceText(listing) …
@@ -249,11 +262,19 @@ No framework, no build step: the core is one ES module with no imports.
   });
   quoter.update(cart.getSnapshot());
 
-  // Checkout: ids and quantities only, then the hosted pay page.
+  // Checkout: ids and quantities only, then the hosted pay page. The cart
+  // is not cleared: the server empties the stored cart once it is paid.
+  await cart.flush();
   const order = await client.checkout(
-    checkoutRequest(cart.getSnapshot(), { name, email }, { methodId })
+    checkoutRequest(
+      cart.getSnapshot(),
+      { name, email },
+      { methodId },
+      {
+        cartToken: cart.token(),
+      }
+    )
   );
-  cart.clear();
   redirectToCheckout(order.checkoutUrl);
 </script>
 ```
@@ -318,6 +339,90 @@ passed through `className` win too. The default look works from 375px up and
 keeps touch targets at least 44px. For dark mode, set the variables under
 your own `prefers-color-scheme` or `.dark` rule.
 
+## Stored carts
+
+The cart is kept in `localStorage` and, given the client (`StoreProvider`
+passes it; in plain JavaScript `createCart({ storeId, client })`), on the
+server as a **stored cart**, so the server can say when it was ordered
+instead of the page guessing.
+
+- **Start lazily.** The first add starts the server cart (`POST /carts`) and
+  its `token` is kept in storage under the cart's key, beside a copy of the
+  lines for drawing before the network answers.
+- **Save after each change**, after half a second (`CART_SAVE_DEBOUNCE_MS`),
+  every line each time, one request at a time; whatever changed meanwhile
+  is sent when it returns. `clear()` means "the shopper emptied the cart" and
+  saves it empty.
+- **Load.** `reload()` (and the first subscriber) reads it back
+  (`GET /carts/{token}`). The server's lines win; `name` and `options` are
+  the listing's as they are now. A line it no longer sells is marked
+  `unavailable` (the cart offers only "Remove"). A file answer whose upload
+  the server no longer lists (it expired after a day, or another checkout
+  used it) is dropped and named in `expiredUploads`: the line asks for the
+  file again.
+- **Check out.** `checkoutRequest(cart, contact, shipping, { cartToken })`
+  ties the order to the stored cart. **The cart is not cleared**: a shopper
+  back from the pay page without paying finds it as it was.
+- **After the redirect.** `StoreProvider` calls `reload()` when it mounts and
+  on `pageshow` from the back/forward cache. `status: "ordered"` forgets the
+  token and the lines; `open` shows the cart. A page that mounts without
+  remounting the provider (a thank-you page under a shared layout) can call
+  `useCart().store.reload()` itself.
+- **Refusals.** A 404 (deleted after 30 days, or not a cart) forgets the
+  token and keeps the lines; the next change starts a new cart. A 409
+  `CART_ORDERED` (on a save, or the checkout) forgets the token and the
+  lines (`discard()`). A 429 waits a few seconds (`CART_SAVE_RETRY_MS`) and
+  sends the latest state; the cart in memory is the truth and a 429 never
+  shows as a lost cart. With no storage at all the cart lives in memory, no
+  server cart is made, and checkout sends lines without `cartToken`.
+- Sent again unchanged in the same visit, `useCheckout` goes back to the
+  pay page of the order it already made rather than making a second one.
+
+The token is all there is: the cart isn't tied to a signed-in shopper, and
+another device has another cart. The stored cart prices nothing; the quote
+still says what it comes to.
+
+## Pricing matrices and add-ons
+
+A price the server works out (a pricing matrix, a cost, columns, breaks read
+from the whole run) carries `unitAmountCents: 0` and these instead:
+
+- `fromCents`: the least one unit comes to today. `priceText(price)` says
+  "from $9.40", or "Price on quote" when even that needs a size.
+- `rate.minQuantity`: `minQuantityText(rate)` is "Minimum 12", for the
+  listing's items together, not one size.
+- `rate.setupCents`: `setupFeeText(rate)` is "+ $25.00 setup"; the quote adds
+  it as a line of its own.
+- `rate.columns` (`{ by, values }`): a second dimension ("Ink colours": 1, 2,
+  3). Draw a picker titled `by` and send the choice as the line's
+  `rateColumn`. A listing option of the same name picks it by itself.
+- A rate worked out from cost has no amount per tier: `rateHasAmounts(rate)`
+  is false and `RateTable` draws nothing.
+
+**Add-ons** (`listing.addons`, empty on a card) are drawn under the options
+as checkboxes with their "from" price; a `required` one is ticked and can't be
+unticked. Each is its own cart line, `{ listingId, priceId, quantity: 1,
+rateColumn? }` (`addonLine`), with `kind: "addon"`: its quantity is the
+server's (the listing's items in the cart, on the quote line), so it has no
+quantity input. Removing a listing's last item removes its add-ons.
+`useListingSelection` gives `addons`, `setAddonChosen`, `setAddonColumn`,
+`columns`/`column`/`setColumn`, `minQuantityText` and `setupText`, and its
+`add()` adds the item and its add-ons together (`cart.addMany`).
+
+### Upgrading from 0.1
+
+- `useCheckout` (and `<Checkout>`) no longer call `cart.clear()` after the
+  checkout: the cart stays full until the order is placed, and the stored
+  cart says when it was. A page that cleared the cart itself should stop.
+- `cart.reload()` now returns a promise and asks the server too.
+- `CartLine` gains `kind`, `rateColumn`, `required`, `fields`, `unavailable`
+  and `expiredUploads`; `rateColumn` is part of a line's identity.
+- `StoreFailure` gains `belowMinimum`, `addonRequired`, `priceUnavailable`
+  and `cartOrdered`. A `switch` over `kind` should handle them.
+- A quote has more lines than the cart: stop at `cart.lines.length`.
+- `CheckoutRequest.lines` is optional in the generated type (it may be left
+  out with `cartToken`); `checkoutRequest()` still sends it.
+
 ## Errors
 
 Every non-2xx answer throws a `StoreApiError` with `status`, `code` (e.g.
@@ -337,6 +442,10 @@ without one is still told by its sentence.
 | …`refetchShipping` | 400 `DELIVERY_METHOD_UNAVAILABLE` / `STORE_HAS_NO_DELIVERY`          | the method no longer reaches this cart or address: drop the choice, ask for the options again                 |
 | …`needsShipping`   | 400 `DELIVERY_METHOD_REQUIRED`                                       | `includeTax` was sent with no method at a store that delivers: quote without it until a method is chosen      |
 | `closed`           | 400 `STORE_CLOSED`                                                   | the store has closed; stop the checkout                                                                       |
+| `belowMinimum`     | 400 `BELOW_MINIMUM_QUANTITY` (keyed `lines[i].quantity`)             | say `message` beside line `lineIndex` (it gives the minimum and what the cart has); keep the cart             |
+| `addonRequired`    | 400 `ADDON_REQUIRED` (keyed `lines`)                                 | a required add-on is missing: add it (`missingRequiredAddons`; the hooks do) and quote again                  |
+| `priceUnavailable` | 400 `PRICE_UNAVAILABLE` (keyed `lines[i].priceId`)                   | the shop has to fix the price: offer only "Remove" on line `lineIndex`                                        |
+| `cartOrdered`      | 409 `CART_ORDERED` (checkout, a stored cart's save)                  | an order was placed from the cart: forget it (`cart.discard()`)                                               |
 | `notTaking`        | 400 `STORE_NOT_TAKING_ORDERS` (checkout, a taxed quote, an upload)   | the shop can't take payment: no checkout. A quote without `includeTax` still prices the cart                  |
 | `nothingToPay`     | 400 `NOTHING_TO_PAY` (checkout, a taxed quote)                       | a cart that comes to nothing; no checkout                                                                     |
 | `tax`              | 503                                                                  | show subtotal and shipping, "Tax will be added at payment"; checkout may continue                             |
@@ -355,13 +464,19 @@ Every code is exported as a constant, and all of them as `STORE_ERROR_CODES`:
 | `DELIVERY_METHOD_UNAVAILABLE` | 400    | checkout, quote with a method           | `invalid`, `refetchShipping`             |
 | `ADDRESS_REQUIRED`            | 400    | checkout, quote with a delivered method | `invalid`, `needsAddress`                |
 | `STORE_HAS_NO_DELIVERY`       | 400    | checkout, quote with a method           | `invalid`, `refetchShipping`             |
+| `BELOW_MINIMUM_QUANTITY`      | 400    | quote, checkout                         | `belowMinimum`                           |
+| `ADDON_REQUIRED`              | 400    | quote, checkout                         | `addonRequired`                          |
+| `PRICE_UNAVAILABLE`           | 400    | quote, checkout                         | `priceUnavailable`                       |
+| `CART_ORDERED`                | 409    | checkout, stored cart save              | `cartOrdered`                            |
 | `ORDER_NOT_PLACED`            | 409    | receipt                                 | `notPlaced`                              |
 
 `FIELD_VALIDATION_ERROR` comes with `details` keyed `lines[i].size`,
 `lines[i].fields.<key>`, `email`, `shippingAddress`… The bodies are typed
 from the spec: a 400 is `ValidationErrorBody` (`{error, code?, details?}`), a
 429 `RateLimitedBody` (`{error, message}`), the receipt's 409
-`ReceiptConflictBody`; 404 and 500 are `{error}`.
+`ReceiptConflictBody`, a stored cart's or the checkout's 409
+`ConflictErrorBody` (`{error, code}`, typed `ConflictErrorCode`); 404 and
+500 are `{error}`.
 
 **An address the shopper is still typing is never sent.** `useCheckout` and
 `<Checkout>` ask for a delivery's taxed quote only once the address has a
@@ -450,6 +565,7 @@ the answer doesn't say how long to wait, so the SDK waits a few seconds.
 | `POST /quote` with `includeTax` or `shippingMethodId` | 20 in a burst, then 1 every 5 s (its own)  |
 | `POST /quote` sent as anything but `application/json` | counted against the taxed quote's limit    |
 | `GET /orders/{token}/receipt`                         | 10 in a burst, then 1 every 10 s (its own) |
+| `POST /carts`, `PUT /carts/{token}`                   | 60, refilled one a second (their own)      |
 | the other store, order, upload and checkout routes    | their own per-IP limits                    |
 
 What the SDK does about it:
@@ -478,30 +594,39 @@ What the SDK does about it:
 createStoreClient({ storeId, baseUrl?, fetch?, headers? }): StoreClient  // baseUrl defaults to DEFAULT_BASE_URL
   .getStore() .listListings(params) .getListing(id) .uploadFile(file)
   .getShippingOptions(body) .quote(body) .checkout(body) .getOrder(token)
+  .createCart(body?) .getCart(token) .saveCart(token, body)   // stored carts
   .downloadReceipt(token, { orderNumber? }) → { blob, filename }
-createCart({ storeId, storage?, storageKey?, syncTabs? }): CartStore
-  .getSnapshot() .subscribe(fn) .add(line) .setQuantity(i, n) .setSize(i, size)
+createCart({ storeId, client?, storage?, storageKey?, syncTabs?, saveDebounceMs?, retryMs? }): CartStore
+  .getSnapshot() .subscribe(fn) .add(line) .addMany(lines) .setQuantity(i, n) .setSize(i, size)
   .setAnswers(i, answers) .remove(i) .clear() .dispatch(action) .itemCount()
+  .reload() .token() .discard() .flush()
+cartFromStored(cart, storedLines)  CART_SAVE_DEBOUNCE_MS  CART_SAVE_RETRY_MS
 createQuoter({ client, debounceMs?, reuseAnswers?, retryMs?, retries? }): Quoter
   // .update(cart, { checkout?, enabled? }) .view() .subscribe .refetch .cancel
 createShippingQuoter({ client, retryMs?, retries? }): ShippingQuoter  // .update(cart, address)
 shippingOptionsKey(cart, address)    // what ShippingState.answeredFor is compared with
 QUOTE_DEBOUNCE_MS  TAXED_QUOTE_DEBOUNCE_MS  RATE_LIMIT_RETRY_MS  RATE_LIMIT_RETRIES
-quoteRequest(cart, checkout?)  checkoutRequest(cart, contact, shipping?)  checkoutLines(cart)
-lineFromListing({ listing, option, price, quantity, size, answers })
+quoteRequest(cart, checkout?)  checkoutRequest(cart, contact, shipping?, { cartToken? })  checkoutLines(cart)
+quotedLines(sent, quoted, lines)  quoteExtraLines(quote, cartLineCount)  // setup-fee rows
+lineFromListing({ listing, option, price, quantity, size, answers, rateColumn })
+listingAddons(listing)  addonPrice(addon)  addonColumns(price)  addonLine({ listing, addon, rateColumn })
+missingRequiredAddons(cartLines, listings)  isAddonLine(line)  hasRateColumns(rate)
 StoreApiError  classifyError  isAbortError  uploadErrorMessage  createUploader  RATE_LIMITED_MESSAGE
 receiptAvailable(order)  receiptFileName(contentDisposition, orderNumber?)  saveReceipt({ blob, filename })
 classifyReceiptError
 STORE_CLOSED  STORE_NOT_TAKING_ORDERS  NOTHING_TO_PAY  DELIVERY_METHOD_REQUIRED
-DELIVERY_METHOD_UNAVAILABLE  ADDRESS_REQUIRED  STORE_HAS_NO_DELIVERY  ORDER_NOT_PLACED
+DELIVERY_METHOD_UNAVAILABLE  ADDRESS_REQUIRED  STORE_HAS_NO_DELIVERY  BELOW_MINIMUM_QUANTITY
+ADDON_REQUIRED  PRICE_UNAVAILABLE  CART_ORDERED  ORDER_NOT_PLACED
 STORE_ERROR_CODES  // all of them; type StoreErrorCode
 formatMoney  priceText  formatRate  formatTier  formatSize  formatLinePricing
+rateHasAmounts  minQuantityText  setupFeeText
 cardPriceText  paymentTermsText  quotedTermsText  shippingChargeText
 SizeDraft helpers: emptySizeDraft  sizeFromDraft  checkSizeDraft  sizeDraftFrom
 redirectToCheckout(url)
 // and every API type: Store, Listing, Price, Quote, QuoteLine, Order, OrderLine
-// (a shopper's line: no cost fields), ValidationErrorBody, RateLimitedBody,
-// ReceiptConflictBody, StoreErrorBody, …
+// (a shopper's line: no cost fields), ListingAddon, PricingColumns, StoredCart,
+// StoredCartLine, ValidationErrorBody, RateLimitedBody, ReceiptConflictBody,
+// ConflictErrorBody, StoreErrorBody, LineKind, PriceKind, …
 ```
 
 Types come from the backend's `swagger.json`, filtered to the public store

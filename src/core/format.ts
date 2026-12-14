@@ -114,6 +114,37 @@ export function formatTier(
   return `${amount} / ${per}${unit}`;
 }
 
+/**
+ * Whether a rate's tiers carry amounts to draw as a price table. A price
+ * worked out from cost, or in columns, carries none: show its `fromCents`
+ * and let the quote say the rest.
+ */
+export const rateHasAmounts = (rate?: PricingRate | null): boolean =>
+  !!rate &&
+  !rate.columns &&
+  (rate.tiers ?? []).length > 0 &&
+  rate.tiers.every((t) => t.unitAmountCents != null);
+
+/** "Minimum 12" for a rate with a minimum quantity (the listing's items together). */
+export function minQuantityText(
+  rate?: Pick<PricingRate, "minQuantity"> | null
+): string | undefined {
+  return rate?.minQuantity && rate.minQuantity > 1
+    ? `Minimum ${rate.minQuantity}`
+    : undefined;
+}
+
+/** "+ $25.00 setup" for a rate with a fee charged once; the quote adds it as its own line. */
+export function setupFeeText(
+  rate: Pick<PricingRate, "setupCents"> | null | undefined,
+  currency: CurrencyCode | string = "USD",
+  options: FormatOptions = {}
+): string | undefined {
+  return rate?.setupCents
+    ? `+ ${formatMoney(rate.setupCents, currency, options)} setup`
+    : undefined;
+}
+
 /** The rate as one line: its first tier, with "from" when there are more. */
 export function formatRate(
   rate: PricingRate,
@@ -197,13 +228,21 @@ export const cadenceLabel = (cadence?: BillingCadence | null): string =>
  * What a price says it costs: its amount, or for a price with a rate the
  * rate itself ("$9.00 / sq ft", "from $12.00 each, $45.00 minimum"). A
  * rate's `unitAmountCents` is only its first tier's and is never shown alone.
+ *
+ * A price the server works out (a pricing matrix, a cost, columns) carries
+ * 0 in `unitAmountCents`, which does not mean free: it says "from $9.40"
+ * from `fromCents`, or "Price on quote" when even that needs a size.
  */
 export function priceText(
-  price: Pick<Price, "rate" | "unitAmountCents" | "currency">,
+  price: Pick<Price, "rate" | "unitAmountCents" | "currency" | "fromCents">,
   options: FormatOptions = {}
 ): string {
   const currency = price.currency ?? "USD";
-  if (price.rate) return formatRate(price.rate, currency, options);
+  if (price.rate && rateHasAmounts(price.rate))
+    return formatRate(price.rate, currency, options);
+  if (price.fromCents != null && (price.rate || !price.unitAmountCents))
+    return `from ${formatMoney(price.fromCents, currency, options)}`;
+  if (price.rate) return "Price on quote";
   return formatMoney(price.unitAmountCents, currency, options);
 }
 

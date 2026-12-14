@@ -9,6 +9,7 @@ import {
   isUpload,
   measureUnitLabel,
   moneyDecimals,
+  rateHasAmounts,
   sortedTiers,
   tierStartLabel,
   unitsForBasis,
@@ -77,7 +78,8 @@ export function RateTable({
 }) {
   const locale = useLocale();
   const tiers = sortedTiers(rate);
-  if (tiers.length <= 1) return null;
+  // A rate worked out from cost (or in columns) has no amounts to draw.
+  if (tiers.length <= 1 || !rateHasAmounts(rate)) return null;
   const startUnit = tierStartLabel(rate);
   return (
     <div className={cx("bb-rate-table", className)}>

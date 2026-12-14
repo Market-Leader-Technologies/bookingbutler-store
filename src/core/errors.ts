@@ -1,4 +1,5 @@
 import type {
+  ConflictErrorCode,
   RateLimitedBody,
   ReceiptConflictBody,
   StoreErrorBody,
@@ -37,6 +38,19 @@ export const ADDRESS_REQUIRED =
 /** 400: a delivery method was sent to a store that has none. */
 export const STORE_HAS_NO_DELIVERY =
   "STORE_HAS_NO_DELIVERY" satisfies ValidationErrorCode;
+/**
+ * 400 keyed `lines[i].quantity`: a listing's items in the cart come to fewer
+ * than a price's minimum. The message says the minimum and what the cart has.
+ */
+export const BELOW_MINIMUM_QUANTITY =
+  "BELOW_MINIMUM_QUANTITY" satisfies ValidationErrorCode;
+/** 400 keyed `lines`: an add-on the listing requires is missing from the cart. */
+export const ADDON_REQUIRED = "ADDON_REQUIRED" satisfies ValidationErrorCode;
+/** 400 keyed `lines[i].priceId`: the price can't be worked out; the shop has to fix it. */
+export const PRICE_UNAVAILABLE =
+  "PRICE_UNAVAILABLE" satisfies ValidationErrorCode;
+/** 409 on the checkout or a stored cart's save: an order was placed from the cart. */
+export const CART_ORDERED = "CART_ORDERED" satisfies ConflictErrorCode;
 /** 409 on the receipt: the checkout was never completed. */
 export const ORDER_NOT_PLACED = "ORDER_NOT_PLACED";
 
@@ -49,6 +63,10 @@ export const STORE_ERROR_CODES = [
   DELIVERY_METHOD_UNAVAILABLE,
   ADDRESS_REQUIRED,
   STORE_HAS_NO_DELIVERY,
+  BELOW_MINIMUM_QUANTITY,
+  ADDON_REQUIRED,
+  PRICE_UNAVAILABLE,
+  CART_ORDERED,
   ORDER_NOT_PLACED,
 ] as const;
 export type StoreErrorCode = (typeof STORE_ERROR_CODES)[number];
@@ -116,7 +134,10 @@ export class StoreApiError extends Error {
   readonly status: number;
   /** The server's machine-readable code, e.g. `STORE_CLOSED`. */
   readonly code?:
-    ValidationErrorCode | ReceiptConflictBody["code"] | (string & {});
+    | ValidationErrorCode
+    | ConflictErrorCode
+    | ReceiptConflictBody["code"]
+    | (string & {});
   /** `details`: request key → what is wrong with it. */
   readonly details: Record<string, string>;
   /** The request key the refusal names first (`lines[0].size`, `email`). */
@@ -129,8 +150,9 @@ export class StoreApiError extends Error {
   readonly fieldKey?: string;
   /**
    * The parsed JSON body (a 400 is `ValidationErrorBody`, a 429
-   * `RateLimitedBody`, the receipt's 409 `ReceiptConflictBody`; 404 and 500
-   * are `{error}`), or the text when it wasn't JSON.
+   * `RateLimitedBody`, the receipt's 409 `ReceiptConflictBody`, a cart's or
+   * the checkout's 409 `ConflictErrorBody`; 404 and 500 are `{error}`), or
+   * the text when it wasn't JSON.
    */
   readonly body: StoreErrorBody | string | undefined;
   /** The server's own sentence (`error`/`message`), before any rewording. */
@@ -264,6 +286,32 @@ export type StoreFailure =
   | { kind: "nothingToPay"; message: string }
   /** 400 `STORE_CLOSED`: a temporary store past its closing time. */
   | { kind: "closed"; message: string }
+  /**
+   * 400 `BELOW_MINIMUM_QUANTITY` (keyed `lines[i].quantity`): the listing's
+   * items in the cart come to fewer than its minimum. Say `message` beside
+   * that line and keep the cart.
+   */
+  | { kind: "belowMinimum"; message: string; lineIndex?: number; code: string }
+  /**
+   * 400 `ADDON_REQUIRED` (keyed `lines`): an add-on a listing requires is
+   * missing. Add it (`addRequiredAddons`) and quote again.
+   */
+  | { kind: "addonRequired"; message: string; code: string }
+  /**
+   * 400 `PRICE_UNAVAILABLE` (keyed `lines[i].priceId`): the shop has to fix
+   * the price. Offer only "Remove" on that line.
+   */
+  | {
+      kind: "priceUnavailable";
+      message: string;
+      lineIndex?: number;
+      code: string;
+    }
+  /**
+   * 409 `CART_ORDERED`: an order was already placed from this stored cart.
+   * Forget the cart (`CartStore.discard`).
+   */
+  | { kind: "cartOrdered"; message: string }
   /** 503: tax couldn't be worked out just now. The checkout tries again. */
   | { kind: "tax"; message: string }
   /**
@@ -373,9 +421,55 @@ export function classifyError(
       message:
         "This store, or something in your cart, isn't available any more. Check your cart and try again.",
     };
+  if (
+    status === HTTP.CONFLICT &&
+    isStoreApiError(error) &&
+    error.code === CART_ORDERED
+  )
+    return {
+      kind: "cartOrdered",
+      message:
+        "This cart has already been ordered. Your cart is empty now; add anything else you need.",
+    };
   if (status === HTTP.BAD_REQUEST && isStoreApiError(error)) {
     const message = error.serverMessage;
     const code = error.code;
+    const lineName = (i: number | undefined) =>
+      i != null ? (lineNames[i] ?? `Item ${i + 1}`) : undefined;
+    const said = (fallback: string) => {
+      const detail = error.key ? error.details[error.key] : undefined;
+      return capitalize(detail || message || fallback);
+    };
+    const atLine = (i: number | undefined, text: string) => {
+      const name = lineName(i);
+      return name ? `${name}: ${text}` : text;
+    };
+    if (code === BELOW_MINIMUM_QUANTITY)
+      return {
+        kind: "belowMinimum",
+        code,
+        ...(error.lineIndex != null ? { lineIndex: error.lineIndex } : {}),
+        message: atLine(
+          error.lineIndex,
+          said("fewer than the minimum quantity.")
+        ),
+      };
+    if (code === PRICE_UNAVAILABLE)
+      return {
+        kind: "priceUnavailable",
+        code,
+        ...(error.lineIndex != null ? { lineIndex: error.lineIndex } : {}),
+        message: atLine(
+          error.lineIndex,
+          "This can't be priced just now. Remove it to check out the rest."
+        ),
+      };
+    if (code === ADDON_REQUIRED)
+      return {
+        kind: "addonRequired",
+        code,
+        message: said("Something in your cart needs an add-on it's missing."),
+      };
     // By the code; by the sentence only for an older server that sent none.
     const is = (c: string, text?: RegExp) =>
       code != null ? code === c : text != null && text.test(message);

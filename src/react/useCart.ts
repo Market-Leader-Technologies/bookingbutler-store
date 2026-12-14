@@ -1,14 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import {
   cartCurrency,
   cartItemCount,
+  cartLineKey,
   createQuoter,
   createShippingQuoter,
   EMPTY_CART,
   IDLE_QUOTE,
   IDLE_SHIPPING,
+  isAddonLine,
+  missingRequiredAddons,
   quoteView,
   shippingOptionsKey,
   singleLineCart,
@@ -42,6 +51,8 @@ export interface UseCartResult {
   currency: CurrencyCode | undefined;
   isEmpty: boolean;
   add(line: CartLine): CartResult;
+  /** An item and its add-ons: all of them go in, or none. */
+  addMany(lines: CartLine[]): CartResult;
   setQuantity(index: number, quantity: number): CartResult;
   setSize(index: number, size: LineSize | undefined): CartResult;
   setAnswers(index: number, answers: FieldDrafts): CartResult;
@@ -71,6 +82,7 @@ export function useCart(): UseCartResult {
       currency: cartCurrency(cart),
       isEmpty: cart.lines.length === 0,
       add: store.add,
+      addMany: store.addMany,
       setQuantity: store.setQuantity,
       setSize: store.setSize,
       setAnswers: store.setAnswers,
@@ -171,10 +183,18 @@ export function useCheckoutQuote({
   };
 }
 
+/** An add-on chosen on a listing page, for its quote. */
+export interface ListingQuoteAddon {
+  priceId: string;
+  rateColumn?: string;
+}
+
 /**
  * The price of one line before it is in the cart: a listing's price at the
- * size and quantity typed, as a one-line quote (no tax). `unitAmountCents`
- * each and `amountCents` for all of them, worked out by the server.
+ * size, quantity and column chosen, with the add-ons chosen, as a quote of
+ * just those (no tax). `line` is the item (`unitAmountCents` each and
+ * `amountCents` for all of them), `addonLines` each add-on's, and
+ * `extraLines` the setup fees, all worked out by the server.
  */
 export function useListingQuote({
   listingId,
@@ -182,6 +202,8 @@ export function useListingQuote({
   quantity,
   rate,
   size,
+  rateColumn,
+  addons = [],
   enabled = true,
 }: {
   listingId?: string;
@@ -189,8 +211,13 @@ export function useListingQuote({
   quantity: number;
   rate?: PricingRate;
   size?: LineSize;
+  rateColumn?: string;
+  addons?: ListingQuoteAddon[];
   enabled?: boolean;
-}): CartQuoteResult & { line: QuoteView["lines"][number] } {
+}): CartQuoteResult & {
+  line: QuoteView["lines"][number];
+  addonLines: QuoteView["lines"];
+} {
   const { client } = useStoreContext();
   const quoter = useMemo(() => createQuoter({ client }), [client]);
   const state = useSyncExternalStore(
@@ -200,19 +227,24 @@ export function useListingQuote({
   );
   const ready = enabled && Boolean(listingId && priceId);
   const sizeKey = JSON.stringify(size ?? null);
+  const addonsKey = JSON.stringify(addons);
   const cart = useMemo(
     () =>
       listingId && priceId
-        ? singleLineCart({
-            listingId,
-            priceId,
-            quantity,
-            ...(rate ? { rate } : {}),
-            ...(size ? { size } : {}),
-          })
+        ? singleLineCart(
+            {
+              listingId,
+              priceId,
+              quantity,
+              ...(rate ? { rate } : {}),
+              ...(size ? { size } : {}),
+              ...(rateColumn ? { rateColumn } : {}),
+            },
+            addons
+          )
         : EMPTY_CART,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [listingId, priceId, quantity, rate, sizeKey]
+    [listingId, priceId, quantity, rate, sizeKey, rateColumn, addonsKey]
   );
   useEffect(() => {
     quoter.update(cart, { enabled: ready });
@@ -222,6 +254,7 @@ export function useListingQuote({
   return {
     ...view,
     line: view.quote ? view.lines[0] : undefined,
+    addonLines: view.quote ? view.lines.slice(1) : [],
     refetch: quoter.refetch,
   };
 }
@@ -299,6 +332,42 @@ export function useCheckoutFeedback(): CheckoutFeedback & {
     [feedback]
   );
   return { ...value, set };
+}
+
+/**
+ * An `ADDON_REQUIRED` refusal: the add-on should have been locked on. Read
+ * the listings in the cart, add each required add-on missing, and so quote
+ * again. Once per cart, so a listing that changed under it can't loop.
+ */
+export function useRequiredAddonRepair(failure: StoreFailure | null): void {
+  const { client } = useStoreContext();
+  const cart = useCart();
+  const tried = useRef<string | null>(null);
+  useEffect(() => {
+    if (failure?.kind !== "addonRequired") return;
+    const key = JSON.stringify(cart.lines.map(cartLineKey));
+    if (tried.current === key) return;
+    tried.current = key;
+    const ids = [
+      ...new Set(
+        cart.lines.filter((l) => !isAddonLine(l)).map((l) => l.listingId)
+      ),
+    ];
+    let cancelled = false;
+    void Promise.all(ids.map((id) => client.getListing(id).catch(() => null)))
+      .then((listings) => {
+        if (cancelled) return;
+        const missing = missingRequiredAddons(
+          cart.store.getSnapshot().lines,
+          listings.filter((l) => l != null)
+        );
+        if (missing.length) cart.addMany(missing);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [failure, cart, client]);
 }
 
 /** Money and numbers in the provider's locale. */

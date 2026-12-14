@@ -217,13 +217,26 @@ function OrderSummary({
   const { lines } = useCart();
   // The taxed quote's lines when it is current, else the cart quote's.
   const quoted: CartQuoteResult = c.taxed.quote ? c.taxed : c.goods;
-  const invalid = c.failure?.kind === "invalid" ? c.failure : null;
   return (
     <section className="bb-summary" aria-label="Order summary">
       <ul className="bb-summary__lines">
         {lines.map((line, i) => {
-          const amount = quoted.lines[i]?.amountCents;
-          const flagged = invalid?.lineIndex === i;
+          const q = quoted.lines[i];
+          const amount = q?.amountCents;
+          const placed =
+            c.failure &&
+            (c.failure.kind === "invalid" ||
+              c.failure.kind === "belowMinimum" ||
+              c.failure.kind === "priceUnavailable") &&
+            c.failure.lineIndex === i
+              ? c.failure
+              : null;
+          const flagged = placed != null;
+          // An add-on is charged for its listing's items, as the quote says.
+          const count =
+            line.kind === "addon" || q?.kind === "addon"
+              ? q?.quantity
+              : line.quantity;
           return (
             <li
               key={i}
@@ -231,7 +244,8 @@ function OrderSummary({
               data-invalid={flagged ? "" : undefined}
             >
               <span className="bb-summary__name">
-                {cartLineName(line)} × {line.quantity}
+                {cartLineName(line)}
+                {count != null ? ` × ${count}` : ""}
               </span>
               <span className="bb-summary__amount">
                 {amount != null ? (
@@ -242,12 +256,24 @@ function OrderSummary({
               </span>
               {flagged && (
                 <span className="bb-error" role="alert">
-                  {invalid!.message}
+                  {placed!.message}
                 </span>
               )}
             </li>
           );
         })}
+        {quoted.extraLines.map((extra, i) => (
+          <li
+            key={`extra-${i}`}
+            className="bb-summary__line"
+            data-kind={extra.kind}
+          >
+            <span className="bb-summary__name">{extra.name}</span>
+            <span className="bb-summary__amount">
+              <Money cents={extra.amountCents} currency={currency} />
+            </span>
+          </li>
+        ))}
       </ul>
       {cartHref && (
         <Link href={cartHref} className="bb-link">

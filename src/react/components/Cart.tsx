@@ -4,6 +4,8 @@ import { useRef, useState, type ReactNode } from "react";
 import {
   answerSummary,
   cartLineKey,
+  isAddonLine,
+  rateHasAmounts,
   defaultUnitForBasis,
   formatLinePricing,
   isBySize,
@@ -21,6 +23,7 @@ import {
   type CartLine,
   type FieldDrafts,
   type SizeDraft,
+  type StoreFailure,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
 import {
@@ -28,6 +31,7 @@ import {
   useCartQuote,
   useCheckoutFeedback,
   useLocale,
+  useRequiredAddonRepair,
 } from "../useCart";
 import {
   cx,
@@ -38,6 +42,26 @@ import {
   SizeInput,
   Spinner,
 } from "./primitives";
+
+/** What the cart says beside a line about a file to send again. */
+const EXPIRED_UPLOAD_MESSAGE =
+  "Upload the file again: the one sent earlier can't be used any more.";
+
+/** A refusal that names one cart line, with what to say there. */
+type LineFailure = Extract<
+  StoreFailure,
+  { kind: "invalid" | "belowMinimum" | "priceUnavailable" }
+>;
+const lineFailureOf = (
+  f: StoreFailure | null | undefined
+): LineFailure | null =>
+  f &&
+  (f.kind === "invalid" ||
+    f.kind === "belowMinimum" ||
+    f.kind === "priceUnavailable") &&
+  f.lineIndex != null
+    ? f
+    : null;
 
 /**
  * A stable id per cart row, for its React key and per-row state (a size
@@ -120,6 +144,9 @@ export function Cart({
   const rowIds = useRowIds(lines);
   const failure = feedback.failure;
   const invalid = failure?.kind === "invalid" ? failure : null;
+  // A refusal on one line, from the checkout or the cart's own quote.
+  const lineFailure = lineFailureOf(failure) ?? lineFailureOf(pricing.failure);
+  useRequiredAddonRepair(pricing.failure ?? failure);
   const sizesMissing = lines.some(lineNeedsSize);
   const working = !sizesMissing && !pricing.failed;
   const currency = pricing.quote?.currency ?? cart.currency;
@@ -129,7 +156,8 @@ export function Cart({
       l.paymentTiming === "invoice_later"
   );
   const clearLineFailure = (index: number, merged: boolean) => {
-    if (invalid && (merged || invalid.lineIndex === index))
+    const placed = lineFailureOf(failure);
+    if (placed && (merged || placed.lineIndex === index))
       feedback.set({ failure: null });
   };
 
@@ -213,15 +241,27 @@ export function Cart({
         {lines.map((line, index) => {
           const rowId = rowIds[index]!;
           const key = cartLineKey(line);
-          const flagged = invalid?.lineIndex === index;
+          const placed = lineFailure?.lineIndex === index ? lineFailure : null;
+          const flagged = placed != null;
+          const addon = isAddonLine(line);
+          const quoted = pricing.lines[index];
+          // Only "Remove" for a line that can't be bought: no longer sold,
+          // or a price the shop has to fix.
+          const removeOnly =
+            line.unavailable === true || placed?.kind === "priceUnavailable";
           const form = line.form ?? [];
           const fieldErrors = {
+            ...Object.fromEntries(
+              (line.expiredUploads ?? []).map((k) => [
+                k,
+                EXPIRED_UPLOAD_MESSAGE,
+              ])
+            ),
             ...feedback.lineErrors[key],
             ...invalid?.lineFields?.[index],
           };
           const hasFieldErrors = Object.keys(fieldErrors).length > 0;
           const open = openLines[key] === true || hasFieldErrors;
-          const quoted = pricing.lines[index];
           const bySize = isBySize(line.rate);
           const sizeDraft =
             sizeDrafts[rowId] ??
@@ -254,6 +294,8 @@ export function Cart({
             <li
               key={rowId}
               className="bb-cart__line"
+              data-kind={addon ? "addon" : undefined}
+              data-unavailable={line.unavailable ? "" : undefined}
               data-invalid={flagged || hasFieldErrors ? "" : undefined}
               data-state={
                 quoted?.amountCents != null
@@ -275,12 +317,38 @@ export function Cart({
                   {line.optionLabel && (
                     <p className="bb-hint">{line.optionLabel}</p>
                   )}
-                  <p className="bb-hint">
-                    {line.rate
-                      ? priceText(line, { locale })
-                      : `${priceText(line, { locale })} each`}
-                  </p>
-                  {line.rate && (
+                  {line.unavailable ? (
+                    <p className="bb-error">
+                      No longer sold. Remove it to check out the rest.
+                    </p>
+                  ) : addon ? (
+                    quoted?.quantity != null && (
+                      <p className="bb-hint">
+                        For {quoted.quantity}{" "}
+                        {quoted.quantity === 1 ? "item" : "items"}
+                      </p>
+                    )
+                  ) : quoted?.unitAmountCents != null &&
+                    !(line.rate && isBySize(line.rate)) ? (
+                    // The quote's figure: the price a pricing matrix sets
+                    // depends on every line of the listing.
+                    <p className="bb-hint">
+                      <Money
+                        cents={quoted.unitAmountCents}
+                        currency={line.currency}
+                      />{" "}
+                      each
+                    </p>
+                  ) : line.rate ? (
+                    rateHasAmounts(line.rate) && (
+                      <p className="bb-hint">{priceText(line, { locale })}</p>
+                    )
+                  ) : line.unitAmountCents > 0 ? (
+                    <p className="bb-hint">
+                      {`${priceText(line, { locale })} each`}
+                    </p>
+                  ) : null}
+                  {line.rate && !addon && (
                     <RateTable rate={line.rate} currency={line.currency} />
                   )}
                   {terms && (
@@ -291,7 +359,7 @@ export function Cart({
                   )}
                 </div>
               </div>
-              {form.length > 0 && (
+              {form.length > 0 && !removeOnly && (
                 <div className="bb-cart__details">
                   {!open && summary.length > 0 && (
                     <dl className="bb-cart__answers">
@@ -329,7 +397,7 @@ export function Cart({
                   )}
                 </div>
               )}
-              {bySize && line.rate && (
+              {bySize && line.rate && !removeOnly && (
                 <SizeInput
                   basis={line.rate.basis}
                   value={sizeDraft}
@@ -339,24 +407,30 @@ export function Cart({
                 />
               )}
               <div className="bb-cart__line-foot">
-                <QuantityStepper
-                  value={line.quantity}
-                  onChange={(n) => setQuantity(index, n)}
-                  name={line.name}
-                  max={MAX_LINE_QUANTITY}
-                />
-                <button
-                  type="button"
-                  className="bb-button bb-button--ghost bb-cart__remove"
-                  aria-label={`Remove ${line.name}`}
-                  onClick={() => {
-                    cart.remove(index);
-                    feedback.set({ failure: null });
-                    setLineMessage(null);
-                  }}
-                >
-                  Remove
-                </button>
+                {/* An add-on is charged for its listing's items: no quantity of its own. */}
+                {!addon && !removeOnly && quoted?.kind !== "addon" && (
+                  <QuantityStepper
+                    value={line.quantity}
+                    onChange={(n) => setQuantity(index, n)}
+                    name={line.name}
+                    max={MAX_LINE_QUANTITY}
+                  />
+                )}
+                {/* A required add-on goes when its listing's last item does. */}
+                {!(addon && line.required && !removeOnly) && (
+                  <button
+                    type="button"
+                    className="bb-button bb-button--ghost bb-cart__remove"
+                    aria-label={`Remove ${line.name}`}
+                    onClick={() => {
+                      cart.remove(index);
+                      feedback.set({ failure: null });
+                      setLineMessage(null);
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
                 <span className="bb-cart__amount">
                   {quoted?.amountCents != null ? (
                     <Money
@@ -375,16 +449,31 @@ export function Cart({
                   )}
                 </span>
               </div>
-              {flagged &&
-                !invalid?.fieldKey &&
-                !invalid?.lineSizes?.[index] && (
+              {placed &&
+                !(placed.kind === "invalid" && placed.fieldKey) &&
+                !(placed.kind === "invalid" && placed.lineSizes?.[index]) && (
                   <p className="bb-error" role="alert">
-                    {invalid!.message}
+                    {placed.message}
                   </p>
                 )}
             </li>
           );
         })}
+        {pricing.extraLines.map((extra, i) => (
+          // Setup fees: rows the quote adds, charged once.
+          <li
+            key={`extra-${i}`}
+            className="bb-cart__line bb-cart__line--extra"
+            data-kind={extra.kind}
+          >
+            <div className="bb-cart__line-foot">
+              <span className="bb-cart__name">{extra.name}</span>
+              <span className="bb-cart__amount">
+                <Money cents={extra.amountCents} currency={currency} />
+              </span>
+            </div>
+          </li>
+        ))}
       </ul>
       {lineMessage && (
         <p className="bb-error" role="alert">
@@ -425,7 +514,7 @@ export function Cart({
           <dd>Tax and delivery at checkout</dd>
         </div>
       </dl>
-      {pricing.error && (
+      {pricing.error && !lineFailureOf(pricing.failure) && (
         <div className="bb-alert" role="alert">
           <p>{pricing.error}</p>
           <button

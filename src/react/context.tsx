@@ -3,6 +3,7 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   type ComponentType,
@@ -111,7 +112,10 @@ export interface StoreProviderProps {
   fetch?: typeof fetch;
   /** A ready client (tests, or one shared with server code); overrides baseUrl/fetch. */
   client?: StoreClient;
-  /** A ready cart; by default one is made for the store, kept in localStorage. */
+  /**
+   * A ready cart; by default one is made for the store, kept in localStorage
+   * and saved to the server as a stored cart.
+   */
   cart?: CartStore;
   /** Where the default cart is kept; `null` for memory only. */
   storage?: CartStorage | null;
@@ -157,9 +161,24 @@ export function StoreProvider({
   const cart = useMemo(
     () =>
       givenCart ??
-      createCart({ storeId, ...(storage !== undefined ? { storage } : {}) }),
-    [givenCart, storeId, storage]
+      createCart({
+        storeId,
+        client,
+        ...(storage !== undefined ? { storage } : {}),
+      }),
+    [givenCart, storeId, storage, client]
   );
+  // The stored cart says whether it was ordered: read it when the page
+  // mounts, and when the browser shows it again from its back/forward cache
+  // (the shopper came back from the pay page, paid or not).
+  useEffect(() => {
+    void cart.reload();
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) void cart.reload();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [cart]);
   const goodsQuoter = useMemo(() => createQuoter({ client }), [client]);
   const goodsUsers = useMemo(() => ({ count: 0 }), [goodsQuoter]);
   const feedback = useMemo(() => createFeedbackStore(), [cart]);

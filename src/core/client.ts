@@ -11,6 +11,8 @@ import type {
   ShippingOptions,
   ShippingOptionsRequest,
   Store,
+  StoredCart,
+  StoredCartRequest,
   Upload,
 } from "./types";
 
@@ -64,6 +66,29 @@ export interface StoreClient {
    * with `checkoutUrl`, the hosted pay page to send the shopper to.
    */
   checkout(body: CheckoutRequest, options?: RequestOptions): Promise<Order>;
+  /**
+   * `POST /public/stores/{storeId}/carts`: starts a stored cart (with the
+   * lines given, if any) and returns it with its `token`. Stores lines,
+   * prices nothing.
+   */
+  createCart(
+    body?: StoredCartRequest,
+    options?: RequestOptions
+  ): Promise<StoredCart>;
+  /**
+   * `GET /public/carts/{token}`: the stored cart as saved, and its `status`
+   * (`ordered` once an order made from it was placed). 404 when it is gone.
+   */
+  getCart(token: string, options?: RequestOptions): Promise<StoredCart>;
+  /**
+   * `PUT /public/carts/{token}`: replaces every line (an empty list empties
+   * it). 409 `CART_ORDERED` when an order was placed from it.
+   */
+  saveCart(
+    token: string,
+    body: StoredCartRequest,
+    options?: RequestOptions
+  ): Promise<StoredCart>;
   /** `GET /public/orders/{token}`: an order by its public token (the pay page's). */
   getOrder(token: string, options?: RequestOptions): Promise<Order>;
   /**
@@ -118,7 +143,7 @@ export function createStoreClient(options: StoreClientOptions): StoreClient {
 
   /** Sends a request; any non-2xx answer (or none) throws a `StoreApiError`. */
   async function send(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PUT",
     url: string,
     body: unknown,
     opts: RequestOptions,
@@ -162,7 +187,7 @@ export function createStoreClient(options: StoreClientOptions): StoreClient {
   }
 
   async function request<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PUT",
     url: string,
     body: unknown,
     opts: RequestOptions = {}
@@ -207,6 +232,17 @@ export function createStoreClient(options: StoreClientOptions): StoreClient {
       request<ShippingOptions>("POST", `${store}/shipping-options`, body, o),
     quote: (body, o) => request<Quote>("POST", `${store}/quote`, body, o),
     checkout: (body, o) => request<Order>("POST", `${store}/checkout`, body, o),
+    createCart: (body, o) =>
+      request<StoredCart>("POST", `${store}/carts`, body ?? {}, o),
+    getCart: (token, o) =>
+      request<StoredCart>(
+        "GET",
+        `${api}/public/carts/${seg(token)}`,
+        undefined,
+        o
+      ),
+    saveCart: (token, body, o) =>
+      request<StoredCart>("PUT", `${api}/public/carts/${seg(token)}`, body, o),
     getOrder: (token, o) =>
       request<Order>("GET", `${api}/public/orders/${seg(token)}`, undefined, o),
     async downloadReceipt(token, o = {}) {

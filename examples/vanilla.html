@@ -12,7 +12,7 @@
       /examples/vanilla.html?store=<storeId>&api=<API origin>
 
       On a real site, import from a CDN after publishing:
-        import { … } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.1.0/dist/index.js";
+        import { … } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.2.0/dist/index.js";
 
       Every figure on this page comes from the server (POST /quote). The
       page never multiplies a price or adds a subtotal up.
@@ -384,7 +384,12 @@
         storeId: STORE_ID,
         ...(API ? { baseUrl: API } : {}),
       });
-      const cart = createCart({ storeId: STORE_ID });
+      // Kept in localStorage and on the server (a stored cart), which says
+      // when an order made from it was placed.
+      const cart = createCart({ storeId: STORE_ID, client });
+      cart.reload();
+      // Back from the pay page (bfcache): paid empties it, unpaid keeps it.
+      addEventListener("pageshow", (e) => e.persisted && cart.reload());
       const goods = createQuoter({ client }); // the cart, while shopping
       // The checkout step: each taxed quote costs the shop a calculation and
       // has a tighter limit, so it waits longer and never asks twice.
@@ -757,17 +762,22 @@
         show($("coErr"), "");
         $("coBtn").disabled = true;
         try {
-          // Lines are {listingId, priceId, quantity, size?, fields?}: never amounts.
+          // Lines are {listingId, priceId, quantity, size?, rateColumn?,
+          // fields?}: never amounts. cartToken ties the order to the stored
+          // cart; the cart is not cleared (the server empties it once paid).
+          await cart.flush();
           const order = await client.checkout(
-            checkoutRequest(cart.getSnapshot(), { name, email }, d.shipping)
+            checkoutRequest(cart.getSnapshot(), { name, email }, d.shipping, {
+              cartToken: cart.token(),
+            })
           );
-          cart.clear();
           redirectToCheckout(order.checkoutUrl);
         } catch (err) {
           const f = classifyError(err, {
             lineNames: cart.getSnapshot().lines.map((l) => l.name),
           });
           show($("coErr"), f.message);
+          if (f.kind === "cartOrdered") cart.discard();
           if (f.kind === "invalid" && f.refetchShipping) {
             methodId = undefined;
             shipping.refetch();

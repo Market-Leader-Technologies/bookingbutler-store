@@ -88,19 +88,57 @@ describe("createQuoter", () => {
   it("never shows an answer beside a cart it wasn't asked for", async () => {
     const { client, pending } = fakeClient();
     const q = createQuoter({ client });
-    q.update(cartOf(line({ quantity: 1 }), line({ priceId: "p2" })));
+    const other = line({ listingId: "listing-2", priceId: "p2" });
+    q.update(cartOf(line({ quantity: 1 }), other));
     await vi.advanceTimersByTimeAsync(400);
     pending[0]!.resolve(quoteFor(pending[0]!.body.lines));
     await vi.advanceTimersByTimeAsync(0);
     expect(q.view().quote).toBeDefined();
     // The shopper changes the first line's quantity: before any new answer,
-    // the subtotal and that line's figure are gone; the untouched line keeps its own.
-    q.update(cartOf(line({ quantity: 5 }), line({ priceId: "p2" })));
+    // the subtotal and that line's figure are gone; another listing's line
+    // keeps its own.
+    q.update(cartOf(line({ quantity: 5 }), other));
     const v = q.view();
     expect(v.quote).toBeUndefined();
     expect(v.subtotalCents).toBeUndefined();
     expect(v.lines[0]).toBeUndefined();
     expect(v.lines[1]).toBeDefined();
+  });
+
+  it("drops every line of a listing when one of them changes (they are priced together)", async () => {
+    const { client, pending } = fakeClient();
+    const q = createQuoter({ client });
+    const small = line({ quantity: 6, answers: { size: "S" } });
+    const big = line({ quantity: 6, answers: { size: "2XL" } });
+    q.update(cartOf(small, big));
+    await vi.advanceTimersByTimeAsync(400);
+    pending[0]!.resolve(quoteFor(pending[0]!.body.lines));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.view().lines.every(Boolean)).toBe(true);
+    q.update(cartOf({ ...small, quantity: 7 }, big));
+    expect(q.view().lines).toEqual([undefined, undefined]);
+  });
+
+  it("draws the quote's setup fees as rows of their own", async () => {
+    const { client, pending } = fakeClient();
+    const q = createQuoter({ client });
+    q.update(cartOf(line({ quantity: 12 })));
+    await vi.advanceTimersByTimeAsync(400);
+    const sent = pending[0]!.body.lines;
+    const answer = quoteFor(sent);
+    answer.lines!.push({
+      kind: "setup",
+      name: "Front print setup",
+      quantity: 1,
+      amountCents: 2500,
+    });
+    pending[0]!.resolve(answer);
+    await vi.advanceTimersByTimeAsync(0);
+    const v = q.view();
+    expect(v.lines).toHaveLength(1);
+    expect(v.extraLines).toEqual([
+      expect.objectContaining({ kind: "setup", name: "Front print setup" }),
+    ]);
   });
 
   it("after a failure shows no figures until a quote succeeds", async () => {

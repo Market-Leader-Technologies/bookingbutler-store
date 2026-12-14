@@ -1,14 +1,18 @@
 import {
   applyCartAction,
   cartCurrency,
+  cartFromStored,
   cartItemCount,
+  checkoutLines,
   EMPTY_CART,
-  parseStoredCart,
+  sanitizeCart,
   type Cart,
   type CartAction,
   type CartLine,
   type CartResult,
 } from "./cart";
+import type { StoreClient } from "./client";
+import { CART_ORDERED, HTTP, isStoreApiError } from "./errors";
 import type { FieldDrafts } from "./fieldAnswers";
 import type { CurrencyCode, LineSize } from "./types";
 
@@ -18,6 +22,14 @@ export interface CartStorage {
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
+
+/** How long after a change the stored cart is saved. */
+export const CART_SAVE_DEBOUNCE_MS = 500;
+/**
+ * The wait before saving again after a 429. Saves have a limit of their own
+ * (60, refilled one a second, per address) and the API sends no Retry-After.
+ */
+export const CART_SAVE_RETRY_MS = 5000;
 
 export interface CreateCartOptions {
   storeId: string;
@@ -31,6 +43,18 @@ export interface CreateCartOptions {
   storageKey?: string;
   /** Follow changes another tab makes to the same cart. Default true. */
   syncTabs?: boolean;
+  /**
+   * The store's client. With it the cart is also kept on the server (a
+   * stored cart): started on the first add, saved after each change, read
+   * back on `reload()`, and emptied by the server once an order made from it
+   * is placed. Without it, or without storage to keep the cart's token in,
+   * the cart lives in the browser alone.
+   */
+  client?: Pick<StoreClient, "createCart" | "getCart" | "saveCart">;
+  /** The pause after a change before it is saved. */
+  saveDebounceMs?: number;
+  /** The wait before saving again after a 429. */
+  retryMs?: number;
 }
 
 export interface CartStore {
@@ -43,17 +67,34 @@ export interface CartStore {
   /** Applies a change; the result says whether the rules allowed it. */
   dispatch(action: CartAction): CartResult;
   add(line: CartLine): CartResult;
+  /** An item and its add-ons together: all of them go in, or none. */
+  addMany(lines: CartLine[]): CartResult;
   setQuantity(index: number, quantity: number): CartResult;
   /** A new size for a line by size; `undefined` while it is half typed. */
   setSize(index: number, size: LineSize | undefined): CartResult;
   setAnswers(index: number, answers: FieldDrafts): CartResult;
   remove(index: number): CartResult;
+  /** The shopper emptied the cart (the stored cart is saved empty). */
   clear(): CartResult;
   /** How many items, for a badge. */
   itemCount(): number;
   currency(): CurrencyCode | undefined;
-  /** Re-read storage (e.g. after the page was restored from bfcache). */
-  reload(): void;
+  /**
+   * Read the cart again: storage, then the stored cart on the server. Call
+   * it when the page mounts and on `pageshow` (back from the pay page).
+   * `status: "ordered"` forgets the cart (it was paid for); `open` shows it
+   * as the server has it.
+   */
+  reload(): Promise<void>;
+  /** The stored cart's token, for checkout's `cartToken`; undefined without one. */
+  token(): string | undefined;
+  /**
+   * Forget the stored cart and its lines without telling the server: an
+   * order was placed from it (a 409 `CART_ORDERED`).
+   */
+  discard(): void;
+  /** Save now whatever is waiting, and wait for it (before checkout). */
+  flush(): Promise<void>;
 }
 
 export const cartStorageKey = (storeId: string) =>
@@ -70,40 +111,87 @@ const defaultStorage = (): CartStorage | null => {
   }
 };
 
+const statusOf = (err: unknown) => (isStoreApiError(err) ? err.status : -1);
+
 /**
- * A framework-free, observable cart for one store, kept in localStorage.
+ * A framework-free, observable cart for one store, kept in localStorage and,
+ * given a `client`, on the server as a stored cart.
  *
  * Every change goes through `applyCartAction`, so the cart can never break a
  * rule checkout enforces (one currency, ≤50 lines, 1–999 of each); a refused
  * change returns `{ ok: false, refusal }` and leaves the cart as it was.
  * `getSnapshot`/`subscribe` fit React's `useSyncExternalStore` directly.
+ *
+ * The stored cart: the first add starts it (`POST /carts`) and its token is
+ * kept in storage beside a copy of the lines (for drawing before the
+ * network answers). Each change is saved after a pause, every line each
+ * time, one request at a time. The cart in memory is the truth while the
+ * shopper edits it: a failed or rate-limited save is tried again, never
+ * shown as a lost cart. A cart the server no longer has (404) is started
+ * again on the next change; one that was ordered is forgotten.
  */
 export function createCart(options: CreateCartOptions): CartStore {
-  const { storeId, syncTabs = true } = options;
+  const {
+    storeId,
+    syncTabs = true,
+    client,
+    saveDebounceMs = CART_SAVE_DEBOUNCE_MS,
+    retryMs = CART_SAVE_RETRY_MS,
+  } = options;
   if (!storeId) throw new Error("createCart: storeId is required");
   const storageKey = options.storageKey ?? cartStorageKey(storeId);
   const listeners = new Set<(cart: Cart) => void>();
   let cart: Cart = EMPTY_CART;
+  let cartToken: string | undefined;
   let loaded = false;
+  let fetchedOnce = false;
   let detachStorage: (() => void) | undefined;
+  /** Counts local changes, so a late `GET` never overwrites a newer edit. */
+  let revision = 0;
+  /** The lines the server last confirmed, as sent; null when unknown. */
+  let savedKey: string | null = null;
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saving: Promise<void> | null = null;
+  let changedWhileSaving = false;
+  let loading: Promise<void> | null = null;
+  /** After a 429, no save goes before this time (ms since epoch). */
+  let holdUntil = 0;
 
   const storage = (): CartStorage | null =>
     options.storage === undefined ? defaultStorage() : options.storage;
 
-  const read = (): Cart => {
+  /** The server keeps the cart only where the browser can keep its token. */
+  const synced = () => client != null && storage() != null;
+
+  const read = (): { cart: Cart; token?: string } => {
     try {
-      return parseStoredCart(storage()?.getItem(storageKey));
+      const raw = storage()?.getItem(storageKey);
+      if (!raw) return { cart: EMPTY_CART };
+      const parsed: unknown = JSON.parse(raw);
+      const token =
+        parsed &&
+        typeof parsed === "object" &&
+        typeof (parsed as { token?: unknown }).token === "string"
+          ? (parsed as { token: string }).token
+          : undefined;
+      return { cart: sanitizeCart(parsed), ...(token ? { token } : {}) };
     } catch {
-      return EMPTY_CART;
+      return { cart: EMPTY_CART };
     }
   };
 
-  const write = (next: Cart) => {
+  const write = () => {
     try {
       const s = storage();
       if (!s) return;
-      if (next.lines.length === 0) s.removeItem(storageKey);
-      else s.setItem(storageKey, JSON.stringify(next));
+      if (cart.lines.length === 0 && !cartToken) s.removeItem(storageKey);
+      else
+        s.setItem(
+          storageKey,
+          JSON.stringify(
+            cartToken ? { token: cartToken, lines: cart.lines } : cart
+          )
+        );
     } catch {
       // Full or blocked storage: the cart still works for this visit.
     }
@@ -118,7 +206,124 @@ export function createCart(options: CreateCartOptions): CartStore {
     // On a server there is nothing to read yet; try again in the browser.
     if (options.storage === undefined && typeof window === "undefined") return;
     loaded = true;
-    cart = read();
+    const stored = read();
+    cart = stored.cart;
+    cartToken = stored.token;
+  };
+
+  const linesKey = (c: Cart) => JSON.stringify(checkoutLines(c));
+
+  /** The cart is finished (ordered): no token, no lines. */
+  const forget = () => {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = undefined;
+    cartToken = undefined;
+    savedKey = null;
+    revision += 1;
+    const changed = cart.lines.length > 0;
+    cart = EMPTY_CART;
+    write();
+    if (changed) emit();
+  };
+
+  /** The server no longer has the cart: keep the lines, start anew on the next change. */
+  const lost = () => {
+    cartToken = undefined;
+    savedKey = null;
+    write();
+  };
+
+  const scheduleSave = (wait = saveDebounceMs) => {
+    if (!synced()) return;
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    wait = Math.max(wait, holdUntil - Date.now());
+    saveTimer = setTimeout(() => {
+      saveTimer = undefined;
+      void save();
+    }, wait);
+  };
+
+  const save = (): Promise<void> => {
+    if (saving) {
+      changedWhileSaving = true;
+      return saving;
+    }
+    if (!client || !synced()) return Promise.resolve();
+    const key = linesKey(cart);
+    if (cartToken ? key === savedKey : cart.lines.length === 0)
+      return Promise.resolve();
+    const body = { lines: checkoutLines(cart) };
+    const token = cartToken;
+    changedWhileSaving = false;
+    let retry = false;
+    saving = (
+      token ? client.saveCart(token, body) : client.createCart(body)
+    ).then(
+      (res) => {
+        if (cartToken !== token) return;
+        if (!token && res.token) {
+          cartToken = res.token;
+          write();
+        }
+        savedKey = key;
+      },
+      (err: unknown) => {
+        if (cartToken !== token) return;
+        const status = statusOf(err);
+        if (status === HTTP.NOT_FOUND) lost();
+        else if (
+          status === HTTP.CONFLICT &&
+          isStoreApiError(err) &&
+          err.code === CART_ORDERED
+        )
+          forget();
+        else if (status === HTTP.TOO_MANY_REQUESTS) {
+          retry = true;
+          holdUntil = Date.now() + retryMs;
+        }
+        // Anything else (offline, a 5xx): the next change tries again.
+      }
+    );
+    return saving.finally(() => {
+      saving = null;
+      if (retry) scheduleSave(retryMs);
+      else if (changedWhileSaving) scheduleSave(0);
+    });
+  };
+
+  /** `GET` the stored cart and show it, unless the shopper changed it meanwhile. */
+  const fetchStored = (): Promise<void> => {
+    if (loading) return loading;
+    if (!client || !synced() || !cartToken) return Promise.resolve();
+    const token = cartToken;
+    const rev = revision;
+    loading = client
+      .getCart(token)
+      .then(
+        (res) => {
+          if (cartToken !== token) return;
+          if (res.status === "ordered") {
+            forget();
+            return;
+          }
+          // Local edits since are newer, and on their way to the server.
+          if (revision !== rev || saving || saveTimer !== undefined) return;
+          const next = cartFromStored(cart, res.lines ?? []);
+          savedKey = linesKey(next);
+          if (JSON.stringify(next) === JSON.stringify(cart)) return;
+          cart = next;
+          write();
+          emit();
+        },
+        (err: unknown) => {
+          if (cartToken === token && statusOf(err) === HTTP.NOT_FOUND) lost();
+          // Anything else: keep the local copy and ask again next time.
+        }
+      )
+      .finally(() => {
+        loading = null;
+      });
+    return loading;
   };
 
   const attachStorageEvents = () => {
@@ -127,8 +332,11 @@ export function createCart(options: CreateCartOptions): CartStore {
     const onStorage = (e: StorageEvent) => {
       if (e.key !== null && e.key !== storageKey) return;
       const next = read();
-      if (JSON.stringify(next) === JSON.stringify(cart)) return;
-      cart = next;
+      cartToken = next.token;
+      if (JSON.stringify(next.cart) === JSON.stringify(cart)) return;
+      // Another tab changed it, and saves it itself.
+      cart = next.cart;
+      savedKey = linesKey(cart);
       emit();
     };
     window.addEventListener("storage", onStorage);
@@ -140,8 +348,10 @@ export function createCart(options: CreateCartOptions): CartStore {
     const result = applyCartAction(cart, action);
     if (result.ok && result.cart !== cart) {
       cart = result.cart;
-      write(cart);
+      revision += 1;
+      write();
       emit();
+      scheduleSave();
     }
     return result;
   };
@@ -157,6 +367,10 @@ export function createCart(options: CreateCartOptions): CartStore {
       ensureLoaded();
       listeners.add(listener);
       attachStorageEvents();
+      if (!fetchedOnce && loaded) {
+        fetchedOnce = true;
+        void fetchStored();
+      }
       return () => {
         listeners.delete(listener);
         if (listeners.size === 0) {
@@ -167,6 +381,7 @@ export function createCart(options: CreateCartOptions): CartStore {
     },
     dispatch,
     add: (line) => dispatch({ type: "add", line }),
+    addMany: (lines) => dispatch({ type: "addMany", lines }),
     setQuantity: (index, quantity) =>
       dispatch({ type: "setQuantity", index, quantity }),
     setSize: (index, size) => dispatch({ type: "setSize", index, size }),
@@ -183,10 +398,42 @@ export function createCart(options: CreateCartOptions): CartStore {
       return cartCurrency(cart);
     },
     reload() {
-      loaded = false;
-      const before = cart;
+      // While a change waits to be saved, the cart in memory is newer than
+      // storage (which already holds it) and the server (which will).
+      // A cart in memory alone has nothing to read back.
+      if (saveTimer === undefined && !saving && storage() != null) {
+        loaded = false;
+        const before = cart;
+        ensureLoaded();
+        if (JSON.stringify(before) !== JSON.stringify(cart)) {
+          revision += 1;
+          emit();
+        }
+      } else ensureLoaded();
+      fetchedOnce = true;
+      return fetchStored();
+    },
+    token: () => {
       ensureLoaded();
-      if (JSON.stringify(before) !== JSON.stringify(cart)) emit();
+      return cartToken;
+    },
+    discard: () => {
+      ensureLoaded();
+      forget();
+    },
+    async flush() {
+      ensureLoaded();
+      if (saveTimer !== undefined) {
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+        await save();
+      }
+      while (saving) await saving;
+      if (saveTimer !== undefined) {
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+        await save();
+      }
     },
   };
 }

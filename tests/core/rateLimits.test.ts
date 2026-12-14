@@ -256,7 +256,7 @@ describe("the taxed quote body is what the checkout sends", () => {
     });
     // The goods: the same lines, without the answers (which price nothing).
     expect(quote.lines).toEqual(
-      checkout.lines.map(({ fields: _f, ...rest }) => rest)
+      checkout.lines!.map(({ fields: _f, ...rest }) => rest)
     );
   });
 

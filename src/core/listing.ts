@@ -1,8 +1,15 @@
-import { optionLabel, type CartLine } from "./cart";
+import {
+  hasRateColumns,
+  isBuyablePrice,
+  optionLabel,
+  type CartLine,
+} from "./cart";
 import type { FieldDrafts } from "./fieldAnswers";
 import type {
+  CurrencyCode,
   LineSize,
   Listing,
+  ListingAddon,
   ListingFile,
   ListingOption,
   Price,
@@ -101,6 +108,7 @@ export function lineFromListing({
   quantity = 1,
   size,
   answers,
+  rateColumn,
 }: {
   listing: Listing;
   option?: ListingOption;
@@ -108,6 +116,8 @@ export function lineFromListing({
   quantity?: number;
   size?: LineSize;
   answers?: FieldDrafts;
+  /** The column chosen for a price in columns (`rate.columns.values[].value`). */
+  rateColumn?: string;
 }): CartLine | undefined {
   if (!listing.id || !price.id || price.cadence) return undefined;
   const form = (option ? option.fields : undefined) ?? listing.fields ?? [];
@@ -130,5 +140,105 @@ export function lineFromListing({
     ...(terms.deposit ? { deposit: terms.deposit } : {}),
     ...(price.rate ? { rate: price.rate } : {}),
     ...(size ? { size } : {}),
+    ...(rateColumn ? { rateColumn } : {}),
   };
+}
+
+// ─── Add-ons ─────────────────────────────────────────────────────────────────
+
+/** The price an add-on is bought at: one-time, in the cart's currency when it has one. */
+export function addonPrice(
+  addon: ListingAddon,
+  currency?: CurrencyCode
+): Price | undefined {
+  const buyable = (addon.prices ?? []).filter(isBuyablePrice);
+  return (
+    (currency ? buyable.find((p) => p.currency === currency) : undefined) ??
+    buyable[0]
+  );
+}
+
+/** A listing's add-ons a shopper can take: those with a price to buy them at. */
+export const listingAddons = (listing: Listing | undefined): ListingAddon[] =>
+  (listing?.addons ?? []).filter((a) => addonPrice(a) != null);
+
+/** An add-on's columns to pick from ("Ink colours": 1, 2, 3), or none. */
+export const addonColumns = (price: Price | undefined) =>
+  hasRateColumns(price?.rate) ? price!.rate!.columns! : undefined;
+
+/**
+ * The cart line for an add-on taken with a listing's items. It is its own
+ * line, sent as `{listingId, priceId, quantity: 1, rateColumn?}`: the
+ * server charges it for the listing's items in the cart and says that
+ * quantity on the quote. Undefined when the add-on has no price to buy, or
+ * its price is in columns and none is chosen.
+ */
+export function addonLine({
+  listing,
+  addon,
+  rateColumn,
+  currency,
+}: {
+  listing: Listing;
+  addon: ListingAddon;
+  rateColumn?: string;
+  /** The cart's currency, to pick the add-on's price in it. */
+  currency?: CurrencyCode;
+}): CartLine | undefined {
+  const price = addonPrice(addon, currency);
+  if (!listing.id || !price?.id) return undefined;
+  const columns = addonColumns(price);
+  if (columns && !columns.values.some((v) => v.value === rateColumn))
+    return undefined;
+  return {
+    listingId: listing.id,
+    priceId: price.id,
+    quantity: 1,
+    kind: "addon",
+    name: addon.name ?? "Add-on",
+    optionLabel: columns && rateColumn ? `${columns.by}: ${rateColumn}` : "",
+    unitAmountCents: price.unitAmountCents ?? 0,
+    currency: price.currency ?? listing.currency ?? "USD",
+    ...(addon.thumbnail?.url ? { imageUrl: addon.thumbnail.url } : {}),
+    ...(price.rate ? { rate: price.rate } : {}),
+    ...(columns && rateColumn ? { rateColumn } : {}),
+    ...(addon.required ? { required: true } : {}),
+  };
+}
+
+/**
+ * The add-on lines a cart is missing: each required add-on of each listing
+ * the cart buys from, in its first column. For an `ADDON_REQUIRED` refusal
+ * (the add-on should have been locked on): add these and quote again.
+ */
+export function missingRequiredAddons(
+  cartLines: CartLine[],
+  listings: Listing[]
+): CartLine[] {
+  const out: CartLine[] = [];
+  const currency = cartLines[0]?.currency;
+  for (const listing of listings) {
+    if (
+      !cartLines.some((l) => l.listingId === listing.id && l.kind !== "addon")
+    )
+      continue;
+    for (const addon of listingAddons(listing)) {
+      if (!addon.required) continue;
+      const price = addonPrice(addon, currency);
+      const has = cartLines.some(
+        (l) => l.listingId === listing.id && l.priceId === price?.id
+      );
+      if (has) continue;
+      const line = addonLine({
+        listing,
+        addon,
+        ...(currency ? { currency } : {}),
+        ...(addonColumns(price)
+          ? { rateColumn: addonColumns(price)!.values[0]!.value }
+          : {}),
+      });
+      if (line) out.push(line);
+    }
+  }
+  return out;
 }

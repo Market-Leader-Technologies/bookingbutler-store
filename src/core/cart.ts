@@ -2,8 +2,12 @@ import {
   answersForCheckout,
   draftFits,
   draftsKey,
-  type FieldDrafts,
+  isFileField,
   isFormField,
+  isUpload,
+  type CartUpload,
+  type FieldDraft,
+  type FieldDrafts,
 } from "./fieldAnswers";
 import { isBySize } from "./format";
 import {
@@ -23,17 +27,23 @@ import {
   type PricingRate,
   type QuoteLine,
   type QuoteRequest,
+  type StoredCartLine,
+  type Upload,
 } from "./types";
 
 /*
  * A shopper's cart on a public store, as plain data and pure rules.
  *
- * The server keeps nothing until checkout, so the cart lives in the browser,
- * one per store. What checkout sends is `{listingId, priceId, quantity}` (and
- * `size` for a price by size, and the line's answers as `fields`); the rest of
- * a line is what the cart shows, copied from the listing when it was added.
- * The server prices every line again, so a stale copy can only mislabel the
- * cart, never change what is charged. Nothing here adds money up.
+ * The cart lives in the browser, one per store, and (with `createCart` given
+ * a client) is saved to a stored cart on the server too. What checkout sends
+ * is `{listingId, priceId, quantity}` (and `size` for a price by size,
+ * `rateColumn` for a price in columns, and the line's answers as `fields`);
+ * the rest of a line is what the cart shows, copied from the listing when it
+ * was added. The server prices the cart as a whole: the lines of one listing
+ * count together for quantity breaks, an add-on is charged for the listing's
+ * items, and setup fees come back as lines of their own. A stale copy can
+ * only mislabel the cart, never change what is charged. Nothing here adds
+ * money up.
  */
 
 /** The server's caps on a checkout: lines per order and quantity per line. */
@@ -49,8 +59,10 @@ export interface CartLine {
   /** "Size: 3x6 · Color: Red", or empty for a listing without options. */
   optionLabel: string;
   /**
-   * The price's listed amount, for "$12.00 each" beside the line. Display
-   * only: what the line comes to is the quote's `lines[i].amountCents`.
+   * The price's listed amount when the line was added. 0 for a price the
+   * server works out (a pricing matrix), so never print it: "each" is the
+   * quote's `lines[i].unitAmountCents`, and the line's amount its
+   * `amountCents`.
    */
   unitAmountCents: number;
   /** Every line of a cart shares one currency. */
@@ -72,6 +84,29 @@ export interface CartLine {
   rate?: PricingRate;
   /** One item's size, for a price by length, area, volume or weight. */
   size?: LineSize;
+  /**
+   * `item` (the default) for something bought; `addon` for an add-on done to
+   * the listing's items (a print). An add-on's quantity is not the
+   * shopper's: the server charges it for the listing's items in the cart.
+   */
+  kind?: "item" | "addon";
+  /** The column of a price in columns (`rate.columns`): "2" of "Ink colours". */
+  rateColumn?: string;
+  /** An add-on the listing requires: it goes when its listing's items go. */
+  required?: boolean;
+  /**
+   * The answers as a stored cart saved them, sent as they are when the line
+   * has no `form` to turn `answers` into them (a line restored from the
+   * server that this browser never drew).
+   */
+  fields?: Record<string, unknown>;
+  /** The stored cart says the store no longer sells this line: offer to take it out. */
+  unavailable?: boolean;
+  /**
+   * File answers whose upload a checkout can no longer use (expired, or used
+   * by another checkout), by field key: ask for the file again.
+   */
+  expiredUploads?: string[];
 }
 
 export interface Cart {
@@ -86,9 +121,16 @@ export const EMPTY_CART: Cart = Object.freeze({
 export const cartCurrency = (cart: Cart): CurrencyCode | undefined =>
   cart.lines[0]?.currency;
 
-/** How many items are in the cart (a count, for a badge). */
+/** An add-on line: charged for its listing's items, with no quantity of its own. */
+export const isAddonLine = (line: Pick<CartLine, "kind">): boolean =>
+  line.kind === "addon";
+
+/** How many items are in the cart (a count, for a badge). Add-ons aren't items. */
 export const cartItemCount = (cart: Cart): number =>
-  cart.lines.reduce((sum, line) => sum + line.quantity, 0);
+  cart.lines.reduce(
+    (sum, line) => sum + (isAddonLine(line) ? 0 : line.quantity),
+    0
+  );
 
 /** A price by size whose line has no size yet: nothing can price it. */
 export const lineNeedsSize = (line: Pick<CartLine, "rate" | "size">) =>
@@ -117,6 +159,11 @@ export const sizeKey = (size?: LineSize): string =>
 /** A price a shopper can buy at checkout: a one-time price, no cadence. */
 export const isBuyablePrice = (price: Price): boolean =>
   !price.cadence && Boolean(price.id);
+
+/** A price in columns: its line needs a `rateColumn` from `rate.columns.values`. */
+export const hasRateColumns = (
+  rate: Pick<PricingRate, "columns"> | null | undefined
+): boolean => (rate?.columns?.values?.length ?? 0) > 0;
 
 /**
  * The price an option sells at in the cart: a one-time price, in the cart's
@@ -153,6 +200,8 @@ export type CartRefusal =
 
 export type CartAction =
   | { type: "add"; line: CartLine }
+  /** Several lines at once (an item and its add-ons): all of them, or none. */
+  | { type: "addMany"; lines: CartLine[] }
   | { type: "setQuantity"; index: number; quantity: number }
   | { type: "setAnswers"; index: number; answers: FieldDrafts }
   /** A new size for a line by size; undefined while it is half typed. */
@@ -166,22 +215,35 @@ export type CartResult =
   { ok: true; cart: Cart } | { ok: false; cart: Cart; refusal: CartRefusal };
 
 /**
- * Two adds are one line when they buy the same price, at the same size, with
- * the same answers. Different answers or sizes are different lines: two
- * shirts, two logos; a 3 × 6 ft banner and a 4 × 8 ft one.
+ * Two adds are one line when they buy the same price, at the same size and
+ * column, with the same answers. Different answers, sizes or columns are
+ * different lines: two shirts, two logos; a 3 × 6 ft banner and a 4 × 8 ft
+ * one; a one-colour print and a two-colour one.
  */
 const sameLine = (
   a: CartLine,
-  b: Pick<CartLine, "listingId" | "priceId" | "answers" | "size">
+  b: Pick<CartLine, "listingId" | "priceId" | "answers" | "size" | "rateColumn">
 ) =>
   a.listingId === b.listingId &&
   a.priceId === b.priceId &&
+  (a.rateColumn ?? "") === (b.rateColumn ?? "") &&
   sizeKey(a.size) === sizeKey(b.size) &&
   draftsKey(a.answers) === draftsKey(b.answers);
 
-/** A line's identity in the cart (it changes as its size or answers do). */
+/** A line's identity in the cart (it changes as its size, column or answers do). */
 export const cartLineKey = (line: CartLine) =>
-  `${line.listingId}:${line.priceId}:${sizeKey(line.size)}:${draftsKey(line.answers)}`;
+  `${line.listingId}:${line.priceId}:${line.rateColumn ?? ""}:${sizeKey(line.size)}:${draftsKey(line.answers)}`;
+
+/**
+ * The cart without add-on lines whose listing has no item left in it: the
+ * server refuses an add-on with none of its listing's items.
+ */
+function withoutOrphanAddons(lines: CartLine[]): CartLine[] {
+  const listings = new Set(
+    lines.filter((l) => !isAddonLine(l)).map((l) => l.listingId)
+  );
+  return lines.filter((l) => !isAddonLine(l) || listings.has(l.listingId));
+}
 
 const validQuantity = (n: number) =>
   Number.isInteger(n) && n >= 1 && n <= MAX_LINE_QUANTITY;
@@ -216,8 +278,20 @@ function replaceLine(cart: Cart, index: number, next: CartLine): CartResult {
  */
 export function applyCartAction(cart: Cart, action: CartAction): CartResult {
   switch (action.type) {
+    case "addMany": {
+      let next = cart;
+      for (const line of action.lines) {
+        const r = applyCartAction(next, { type: "add", line });
+        if (!r.ok) return { ok: false, cart, refusal: r.refusal };
+        next = r.cart;
+      }
+      return { ok: true, cart: next };
+    }
     case "add": {
-      const { line } = action;
+      // An add-on's quantity is the server's to say: it is always sent as 1.
+      const line = isAddonLine(action.line)
+        ? { ...action.line, quantity: 1 }
+        : action.line;
       if (!validQuantity(line.quantity))
         return { ok: false, cart, refusal: { reason: "quantity" } };
       const current = cartCurrency(cart);
@@ -233,7 +307,9 @@ export function applyCartAction(cart: Cart, action: CartAction): CartResult {
         };
       const index = cart.lines.findIndex((l) => sameLine(l, line));
       if (index >= 0) {
-        const quantity = cart.lines[index]!.quantity + line.quantity;
+        const quantity = isAddonLine(line)
+          ? 1
+          : cart.lines[index]!.quantity + line.quantity;
         if (!validQuantity(quantity))
           return { ok: false, cart, refusal: { reason: "quantity" } };
         const lines = cart.lines.slice();
@@ -247,7 +323,7 @@ export function applyCartAction(cart: Cart, action: CartAction): CartResult {
     }
     case "setQuantity": {
       const line = cart.lines[action.index];
-      if (!line) return { ok: true, cart };
+      if (!line || isAddonLine(line)) return { ok: true, cart };
       if (!validQuantity(action.quantity))
         return { ok: false, cart, refusal: { reason: "quantity" } };
       if (line.quantity === action.quantity) return { ok: true, cart };
@@ -258,9 +334,15 @@ export function applyCartAction(cart: Cart, action: CartAction): CartResult {
     case "setAnswers": {
       const edited = cart.lines[action.index];
       if (!edited) return { ok: true, cart };
+      // A file sent again is no longer missing.
+      const { expiredUploads, ...rest } = edited;
+      const stillExpired = (expiredUploads ?? []).filter(
+        (key) => action.answers[key] === undefined
+      );
       return replaceLine(cart, action.index, {
-        ...edited,
+        ...rest,
         answers: action.answers,
+        ...(stillExpired.length ? { expiredUploads: stillExpired } : {}),
       });
     }
     case "setSize": {
@@ -276,10 +358,15 @@ export function applyCartAction(cart: Cart, action: CartAction): CartResult {
       );
     }
     case "remove":
+      // The last item of a listing takes its add-ons with it.
       if (!cart.lines[action.index]) return { ok: true, cart };
       return {
         ok: true,
-        cart: { lines: cart.lines.filter((_, i) => i !== action.index) },
+        cart: {
+          lines: withoutOrphanAddons(
+            cart.lines.filter((_, i) => i !== action.index)
+          ),
+        },
       };
     case "clear":
       return { ok: true, cart: cart.lines.length ? EMPTY_CART : cart };
@@ -364,7 +451,9 @@ function isCartLine(value: unknown): value is CartLine {
     typeof v.currency === "string" &&
     /^[A-Z]{3}$/.test(v.currency) &&
     (v.imageUrl === undefined || typeof v.imageUrl === "string") &&
-    (v.optionId === undefined || typeof v.optionId === "string")
+    (v.optionId === undefined || typeof v.optionId === "string") &&
+    (v.kind === undefined || v.kind === "item" || v.kind === "addon") &&
+    (v.rateColumn === undefined || typeof v.rateColumn === "string")
   );
 }
 
@@ -378,10 +467,21 @@ function storedLine(line: CartLine): CartLine {
     deposit,
     rate,
     size,
+    fields,
+    required,
+    unavailable,
+    expiredUploads,
     ...rest
   } = line;
   return {
     ...rest,
+    ...(isRecord(fields) ? { fields } : {}),
+    ...(required === true ? { required } : {}),
+    ...(unavailable === true ? { unavailable } : {}),
+    ...(Array.isArray(expiredUploads) &&
+    expiredUploads.every((k) => typeof k === "string")
+      ? { expiredUploads }
+      : {}),
     ...storedForm(v),
     ...(includes(PAYMENT_TIMINGS, paymentTiming) ? { paymentTiming } : {}),
     ...(isDeposit(deposit) ? { deposit } : {}),
@@ -397,14 +497,15 @@ function storedLine(line: CartLine): CartLine {
  * can't produce a cart checkout would refuse.
  */
 export function sanitizeCart(value: unknown): Cart {
-  const lines = isRecord(value) ? value.lines : undefined;
-  if (!Array.isArray(lines)) return EMPTY_CART;
+  const stored = isRecord(value) ? value.lines : undefined;
+  if (!Array.isArray(stored)) return EMPTY_CART;
   let cart: Cart = EMPTY_CART;
-  for (const line of lines) {
+  for (const line of stored) {
     if (!isCartLine(line)) continue;
     cart = applyCartAction(cart, { type: "add", line: storedLine(line) }).cart;
   }
-  return cart;
+  const lines = withoutOrphanAddons(cart.lines);
+  return lines.length === cart.lines.length ? cart : { lines };
 }
 
 /** The cart saved as JSON, or an empty one. */
@@ -450,15 +551,31 @@ export function checkoutLines(
   { withAnswers = true } = {}
 ): CheckoutLineRequest[] {
   return cart.lines.map(
-    ({ listingId, priceId, quantity, form, answers, size }) => {
-      const fields = withAnswers
-        ? answersForCheckout(form ?? [], answers)
-        : undefined;
+    ({
+      listingId,
+      priceId,
+      quantity,
+      form,
+      answers,
+      size,
+      rateColumn,
+      kind,
+      fields: saved,
+    }) => {
+      const fields = !withAnswers
+        ? undefined
+        : form
+          ? answersForCheckout(form, answers)
+          : saved && Object.keys(saved).length > 0
+            ? saved
+            : undefined;
       return {
         listingId,
         priceId,
-        quantity,
+        // The server charges an add-on for the listing's items, whatever is sent.
+        quantity: kind === "addon" ? 1 : quantity,
         ...(size ? { size } : {}),
+        ...(rateColumn ? { rateColumn } : {}),
         ...(fields ? { fields } : {}),
       };
     }
@@ -504,36 +621,86 @@ export function quoteRequest(
   };
 }
 
+type PricedLine = Pick<
+  CheckoutLineRequest,
+  "listingId" | "priceId" | "quantity" | "size" | "rateColumn"
+>;
+
+/** What prices a line: its price, quantity, size and column (not its answers). */
+const pricedKey = (l: PricedLine, addon: boolean) =>
+  [
+    l.listingId,
+    l.priceId,
+    addon ? 1 : l.quantity,
+    sizeKey(l.size),
+    l.rateColumn ?? "",
+  ].join("|");
+
 /**
  * Each cart line's quoted figures, by position, from a quote made for
- * `sent`. A line the quote was not made for (its price, quantity or size has
- * changed since, or lines moved) gets undefined: a newer quote is on its
- * way, and an old figure must not stand beside a new size.
+ * `sent`. A line the quote was not made for gets undefined: its price,
+ * quantity, size or column has changed since, lines moved, or another line
+ * of the same listing changed (the lines of a listing are priced together,
+ * so six S and six 2XL are priced as 12). A newer quote is on its way, and
+ * an old figure must not stand beside a new quantity.
  */
 export function quotedLines(
   sent: CheckoutLineRequest[],
   quoted: QuoteLine[] | undefined,
   lines: CartLine[]
 ): (QuoteLine | undefined)[] {
+  const listingKey = (all: PricedLine[], listingId: string, addon: boolean[]) =>
+    all
+      .map((l, i) =>
+        l.listingId === listingId ? pricedKey(l, addon[i] ?? false) : null
+      )
+      .filter((k) => k !== null)
+      .join(";");
+  const addons = lines.map(isAddonLine);
+  const sentAddons = sent.map((_, i) => addons[i] ?? false);
+  const unchanged = new Map<string, boolean>();
+  const listingUnchanged = (listingId: string) => {
+    let same = unchanged.get(listingId);
+    if (same === undefined) {
+      same =
+        listingKey(sent, listingId, sentAddons) ===
+        listingKey(lines, listingId, addons);
+      unchanged.set(listingId, same);
+    }
+    return same;
+  };
   return lines.map((line, i) => {
     const asked = sent[i];
     if (
       !asked ||
-      asked.listingId !== line.listingId ||
-      asked.priceId !== line.priceId ||
-      asked.quantity !== line.quantity ||
-      sizeKey(asked.size) !== sizeKey(line.size)
+      pricedKey(asked, addons[i]!) !== pricedKey(line, addons[i]!) ||
+      !listingUnchanged(line.listingId)
     )
       return undefined;
     return quoted?.[i];
   });
 }
 
-/** The checkout request: the lines as checkout wants them, blanks left out. */
+/**
+ * The quote's lines after the cart's own: the setup fees the prices charge
+ * once (`kind: "setup"`, named "<name> setup"). Draw them as rows of their
+ * own; `lines[i]` for `i < cart.lines.length` answers the cart's i-th line.
+ */
+export const quoteExtraLines = (
+  quote: { lines?: QuoteLine[] } | undefined,
+  cartLineCount: number
+): QuoteLine[] => (quote?.lines ?? []).slice(cartLineCount);
+
+/**
+ * The checkout request: the lines as checkout wants them, blanks left out.
+ * `cartToken` ties the order to the stored cart (`CartStore.token()`), so
+ * the server empties it once the order is placed; the lines are sent too.
+ */
 export function checkoutRequest(
   cart: Cart,
   contact: CheckoutContact,
-  shipping?: CheckoutShipping
+  shipping?: CheckoutShipping,
+  { cartToken }: { cartToken?: string | null } = {}
 ): CheckoutRequest {
   const phone = contact.phone?.trim();
   const note = contact.note?.trim();
@@ -546,6 +713,7 @@ export function checkoutRequest(
     ...(note ? { note } : {}),
     ...(shipping ? { shippingMethodId: shipping.methodId } : {}),
     ...(shipping && address ? { shippingAddress: address } : {}),
+    ...(cartToken ? { cartToken } : {}),
   };
 }
 
@@ -553,4 +721,125 @@ export function checkoutRequest(
 export function shippingQuoteAddress(address: Address): Address | undefined {
   const trimmed = trimmedAddress(address);
   return trimmed?.postalCode ? trimmed : undefined;
+}
+
+// ─── Lines from a stored cart ────────────────────────────────────────────────
+
+/**
+ * A file answer kept only where the stored cart still names its upload (a
+ * checkout can use it), with the server's file name. Undefined when none is
+ * left, so the field asks for the file again.
+ */
+function keepUploads(
+  draft: FieldDraft | undefined,
+  uploads: Map<string, Upload>
+): FieldDraft | undefined {
+  const fresh = (u: CartUpload): CartUpload | undefined => {
+    const known = uploads.get(u.uploadToken);
+    if (!known) return undefined;
+    return {
+      ...u,
+      fileName: known.fileName || u.fileName,
+      ...(known.expiresAt ? { expiresAt: known.expiresAt } : {}),
+    };
+  };
+  if (isUpload(draft)) return fresh(draft);
+  if (Array.isArray(draft) && draft.every(isUpload)) {
+    const kept = (draft as CartUpload[])
+      .map(fresh)
+      .filter((u): u is CartUpload => u != null);
+    return kept.length > 0 ? kept : undefined;
+  }
+  return draft;
+}
+
+/**
+ * The cart a stored cart's lines make, for `createCart` to show after `GET`.
+ * The server's lines win: their order, quantities and columns; `name` and
+ * `options` are the listing's as they are now, so they are shown. Each is
+ * matched to the local line that buys the same price (at the same size and
+ * column) for what only the browser kept: the form, the answers as typed,
+ * the rate, the image. A line no local one matches keeps its answers as the
+ * server saved them (`fields`) and is sent back as they are.
+ *
+ * A file answer whose upload the server no longer lists (expired, or used by
+ * another checkout) is dropped and named in `expiredUploads`, so the line
+ * asks for the file again. `available: false` becomes `unavailable`.
+ */
+export function cartFromStored(local: Cart, stored: StoredCartLine[]): Cart {
+  const currency = cartCurrency(local) ?? "USD";
+  const used = new Set<number>();
+  const lines: CartLine[] = [];
+  for (const s of stored) {
+    if (!s.listingId || !s.priceId) continue;
+    const size = isSize(s.size) ? s.size : undefined;
+    const matchIndex = local.lines.findIndex(
+      (l, i) =>
+        !used.has(i) &&
+        l.listingId === s.listingId &&
+        l.priceId === s.priceId &&
+        (l.rateColumn ?? "") === (s.rateColumn ?? "") &&
+        sizeKey(l.size) === sizeKey(size)
+    );
+    if (matchIndex >= 0) used.add(matchIndex);
+    const match = matchIndex >= 0 ? local.lines[matchIndex] : undefined;
+    const uploads = new Map(
+      (s.uploads ?? [])
+        .filter((u) => u.uploadToken)
+        .map((u) => [u.uploadToken!, u] as const)
+    );
+    const options = s.options as Record<string, string> | undefined;
+    const base: CartLine = match ?? {
+      listingId: s.listingId,
+      priceId: s.priceId,
+      quantity: 1,
+      name: "",
+      optionLabel: "",
+      unitAmountCents: 0,
+      currency,
+      ...(size ? { size } : {}),
+      ...(s.rateColumn ? { rateColumn: s.rateColumn } : {}),
+      ...(isRecord(s.fields) && Object.keys(s.fields).length > 0
+        ? { fields: s.fields }
+        : {}),
+    };
+    const {
+      unavailable: _u,
+      expiredUploads: _e,
+      answers: localAnswers,
+      ...rest
+    } = base;
+    let answers = localAnswers;
+    const expired: string[] = [];
+    if (answers && base.form) {
+      const next: FieldDrafts = {};
+      for (const [key, draft] of Object.entries(answers)) {
+        const field = base.form.find((f) => f.fieldKey === key);
+        const kept =
+          field && isFileField(field) ? keepUploads(draft, uploads) : draft;
+        if (kept === undefined) expired.push(key);
+        else next[key] = kept;
+      }
+      answers = next;
+    }
+    // A line this browser never drew keeps the server's `fields` as they
+    // are: with no form it can't tell a file answer from text, and a stale
+    // token is refused at checkout on `lines[i].fields.<key>`, as any is.
+    const quantity =
+      typeof s.quantity === "number" && validQuantity(s.quantity)
+        ? s.quantity
+        : base.quantity;
+    lines.push({
+      ...rest,
+      quantity,
+      name: s.name || base.name || "Item",
+      optionLabel: options
+        ? optionLabel(Object.keys(options), options)
+        : base.optionLabel,
+      ...(answers && Object.keys(answers).length > 0 ? { answers } : {}),
+      ...(s.available === false ? { unavailable: true } : {}),
+      ...(expired.length > 0 ? { expiredUploads: expired } : {}),
+    });
+  }
+  return sanitizeCart({ lines });
 }

@@ -528,6 +528,21 @@
     color: var(--bb-muted);
   }
   .bb-listing__form,
+  .bb-addons {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+    display: grid;
+    gap: 8px;
+  }
+  .bb-addon {
+    display: grid;
+    gap: 6px;
+  }
+  .bb-cart__line[data-unavailable] .bb-cart__name {
+    text-decoration: line-through;
+  }
   .bb-options {
     border: 0;
     margin: 0;

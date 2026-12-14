@@ -1,6 +1,7 @@
 import {
   cartLineName,
   checkoutLines,
+  quoteExtraLines,
   quotedLines,
   quoteRequest,
   shippingQuoteAddress,
@@ -79,8 +80,16 @@ export interface QuoterState {
 export interface QuoteView extends QuoterState {
   /** The answer, only while it is for the request as it stands now. */
   quote: Quote | undefined;
-  /** Each cart line's quoted figures; undefined where the answer is out of date. */
+  /**
+   * Each cart line's quoted figures; undefined where the answer is out of
+   * date (for that line, or another line of its listing).
+   */
   lines: (QuoteLine | undefined)[];
+  /**
+   * The quote's rows the cart doesn't have: setup fees (`kind: "setup"`,
+   * `name` "<name> setup"), only while the quote is for the cart as it is.
+   */
+  extraLines: QuoteLine[];
   /** The quote's subtotal, only while it is for the cart as it is now. */
   subtotalCents: number | undefined;
   /**
@@ -129,6 +138,7 @@ export function quoteView(
       answer && enabled
         ? quotedLines(answer.sent, answer.data.lines, cart.lines)
         : cart.lines.map(() => undefined),
+    extraLines: quoteExtraLines(quote, cart.lines.length),
     subtotalCents: quote?.subtotalCents,
     held:
       enabled && state.retrying && answer && !current ? answer.data : undefined,
@@ -563,17 +573,27 @@ export function createShippingQuoter({
 /** A one-line cart for quoting a listing's price at a size, before it is added. */
 export function singleLineCart(
   line: Pick<CartLine, "listingId" | "priceId" | "quantity"> &
-    Partial<Pick<CartLine, "rate" | "size">>
+    Partial<Pick<CartLine, "rate" | "size" | "rateColumn">>,
+  /** The add-ons chosen with it, priced with it as the cart would price them. */
+  addons: (Pick<CartLine, "priceId"> &
+    Partial<Pick<CartLine, "rateColumn" | "rate">>)[] = []
 ): Cart {
+  const blank = {
+    name: "",
+    optionLabel: "",
+    unitAmountCents: 0,
+    currency: "USD",
+  } as const;
   return {
     lines: [
-      {
-        name: "",
-        optionLabel: "",
-        unitAmountCents: 0,
-        currency: "USD",
-        ...line,
-      },
+      { ...blank, ...line },
+      ...addons.map((addon) => ({
+        ...blank,
+        ...addon,
+        listingId: line.listingId,
+        quantity: 1,
+        kind: "addon" as const,
+      })),
     ],
   };
 }

@@ -18,6 +18,11 @@ export type ListingPage = S["handlers.PublicListingListResponse"];
 export type ListingOption = S["handlers.PublicListingOptionResponse"];
 export type ListingFile = S["handlers.PublicFileResponse"];
 export type Price = S["handlers.PublicPriceResponse"];
+/** An add-on a shopper can take with a listing's items (a print). */
+export type ListingAddon = S["handlers.PublicListingAddonResponse"];
+/** A rate's second dimension: the option that picks the column, and its values. */
+export type PricingColumns = S["handlers.PricingColumns"];
+export type PricingColumn = S["handlers.PricingColumn"];
 export type PricingRate = S["handlers.PricingRate"];
 export type PricingTier = S["handlers.PricingTier"];
 export type LinePricing = S["handlers.LinePricing"];
@@ -38,6 +43,12 @@ export type OrderShipping = S["handlers.OrderShippingResponse"];
 export type Address = S["models.TaxAddress"];
 export type Upload = S["handlers.PublicCheckoutUploadResponse"];
 export type Order = S["handlers.PublicOrderResponse"];
+/** A stored cart: `{token, storeId, status, orderedAt?, updatedAt, lines}`. */
+export type StoredCart = S["handlers.PublicCartResponse"];
+/** A stored cart's line, with the listing's name and options as they are now. */
+export type StoredCartLine = S["handlers.PublicCartLineResponse"];
+export type StoredCartRequest = S["handlers.PublicCartRequest"];
+export type StoredCartStatus = S["handlers.PublicCartStatus"];
 /** A line of a shopper's order: the staff line without its cost. */
 export type OrderLine = S["handlers.PublicOrderLineItemResponse"];
 
@@ -47,9 +58,14 @@ export type ValidationErrorBody = S["handlers.ValidationErrorResponse"];
 export type RateLimitedBody = S["handlers.PublicRateLimitedResponse"];
 /** The receipt's 409: `{error, code: "ORDER_NOT_PLACED"}`. */
 export type ReceiptConflictBody = S["handlers.OrderReceiptConflictResponse"];
+/** A 409 from a stored cart or the checkout: `{error, code: "CART_ORDERED"}`. */
+export type ConflictErrorBody = S["handlers.ConflictErrorResponse"];
 /** Any JSON error body the public routes declare (404 and 500 are `{error}`). */
 export type StoreErrorBody =
-  ValidationErrorBody | RateLimitedBody | ReceiptConflictBody;
+  | ValidationErrorBody
+  | RateLimitedBody
+  | ReceiptConflictBody
+  | ConflictErrorBody;
 
 export type CurrencyCode = S["models.CurrencyCode"];
 export type PaymentTiming = S["models.PaymentTiming"];
@@ -62,6 +78,11 @@ export type PricingUnit = S["pricing.Unit"];
 export type PricingTierMode = S["pricing.TierMode"];
 export type PricingTierBy = S["pricing.TierBy"];
 export type ValidationErrorCode = S["errors.ValidationErrorCode"];
+export type ConflictErrorCode = S["errors.ConflictErrorCode"];
+/** A quote or order line: `item`, `addon`, or `setup` (a fee charged once). */
+export type LineKind = S["models.LineKind"];
+/** A price: `standard` for what an option sells at, `addon` for an add-on's. */
+export type PriceKind = S["models.PriceKind"];
 export type OrderPaymentStatus = S["models.OrderPaymentStatus"];
 
 /** `GET /public/stores/{storeId}/listings` query: search, filter and page. */

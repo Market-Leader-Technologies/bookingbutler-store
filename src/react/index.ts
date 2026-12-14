@@ -34,7 +34,9 @@ export {
   useShippingOptions,
   useCheckoutFeedback,
   useLocale,
+  useRequiredAddonRepair,
   type UseCartResult,
+  type ListingQuoteAddon,
   type CartQuoteResult,
   type ShippingOptionsResult,
 } from "./useCart";
@@ -42,6 +44,7 @@ export {
   useListingSelection,
   type ListingSelection,
   type AddResult,
+  type AddonChoice,
 } from "./useListingSelection";
 export {
   useCheckout,

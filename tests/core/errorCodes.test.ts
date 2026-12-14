@@ -52,6 +52,10 @@ describe("error codes", () => {
       "DELIVERY_METHOD_UNAVAILABLE",
       "ADDRESS_REQUIRED",
       "STORE_HAS_NO_DELIVERY",
+      "BELOW_MINIMUM_QUANTITY",
+      "ADDON_REQUIRED",
+      "PRICE_UNAVAILABLE",
+      "CART_ORDERED",
       "ORDER_NOT_PLACED",
     ]);
   });

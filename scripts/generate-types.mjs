@@ -42,6 +42,9 @@ const PUBLIC_ROUTES = [
   ["post", "/api/v1/public/stores/{storeId}/checkout"],
   ["get", "/api/v1/public/orders/{token}"],
   ["get", "/api/v1/public/orders/{token}/receipt"],
+  ["post", "/api/v1/public/stores/{storeId}/carts"],
+  ["get", "/api/v1/public/carts/{token}"],
+  ["put", "/api/v1/public/carts/{token}"],
 ];
 /**
  * The error bodies the SDK types its refusals with (src/core/types.ts). The
@@ -54,6 +57,8 @@ const REQUIRED_DEFINITIONS = [
   "handlers.OrderReceiptConflictResponse",
   "handlers.PublicOrderLineItemResponse",
   "errors.ValidationErrorCode",
+  "handlers.ConflictErrorResponse",
+  "errors.ConflictErrorCode",
 ];
 
 const spec = JSON.parse(readFileSync(specPath, "utf8"));

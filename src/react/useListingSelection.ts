@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  addonColumns,
+  addonLine,
+  addonPrice,
   buyablePrice,
+  hasRateColumns,
+  listingAddons,
+  minQuantityText,
+  setupFeeText,
   carryDrafts,
   defaultUnitForBasis,
   depositRefundText,
@@ -19,21 +26,40 @@ import {
   sizeFromDraft,
   unitsForBasis,
   validateAnswers,
+  type CartLine,
   type CartResult,
   type FieldDrafts,
   type FieldErrors,
   type FormField,
   type LineSize,
   type Listing,
+  type ListingAddon,
   type ListingFile,
   type ListingOption,
   type Price,
   type PricingBasis,
+  type PricingColumns,
   type PricingRate,
   type SizeDraft,
 } from "@bookingbutler/store";
 import { useCart } from "./useCart";
 import { useLocale } from "./useCart";
+
+/** An add-on offered with the listing, as the shopper has it now. */
+export interface AddonChoice {
+  /** A key for the add-on (its product id, or its place). */
+  key: string;
+  addon: ListingAddon;
+  /** The price it is bought at. */
+  price: Price;
+  /** Taken: always for a `required` add-on, which can't be left off. */
+  chosen: boolean;
+  required: boolean;
+  /** The columns to pick from ("Ink colours": 1, 2…), for a price in columns. */
+  columns: PricingColumns | undefined;
+  /** The column picked (the first, until another is). */
+  column: string | undefined;
+}
 
 export type AddResult =
   | { ok: true; result: CartResult }
@@ -60,6 +86,23 @@ export interface ListingSelection {
   forSale: Price | undefined;
   subscriptionOnly: boolean;
   rate: PricingRate | undefined;
+  /**
+   * The columns of a price in columns, when no listing option picks them:
+   * draw a picker titled `columns.by`. Undefined otherwise.
+   */
+  columns: PricingColumns | undefined;
+  /** The column the line is priced in (`rateColumn`), picked or from the option. */
+  column: string | undefined;
+  setColumn(value: string): void;
+  /** "Minimum 12": for the listing's items together, not one size. */
+  minQuantityText: string | undefined;
+  /** "+ $25.00 setup": a fee the quote adds once. */
+  setupText: string | undefined;
+  /** The listing's add-ons, each as the shopper has it now. */
+  addons: AddonChoice[];
+  /** Take or leave an add-on (a required one stays taken). */
+  setAddonChosen(key: string, chosen: boolean): void;
+  setAddonColumn(key: string, value: string): void;
   bySize: boolean;
   basis: PricingBasis | undefined;
   /** The size as typed (half-typed "4." kept). */
@@ -113,6 +156,10 @@ export function useListingSelection(
   } | null>(null);
   const [sizeError, setSizeError] = useState<string | null>(null);
   const [added, setAdded] = useState<AddResult | null>(null);
+  const [column, setColumnState] = useState<string | undefined>();
+  const [addonPicks, setAddonPicks] = useState<
+    Record<string, { chosen?: boolean; column?: string }>
+  >({});
 
   // A new listing starts over at its first option.
   const listingId = listing?.id;
@@ -126,6 +173,8 @@ export function useListingSelection(
     setSizeState(null);
     setSizeError(null);
     setAdded(null);
+    setColumnState(undefined);
+    setAddonPicks({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listingId]);
 
@@ -195,6 +244,48 @@ export function useListingSelection(
   const size =
     bySize && rate ? sizeFromDraft(sizeDraft, rate.basis) : undefined;
 
+  // A price in columns: a listing option of the same name picks the column
+  // ("Size": "2XL"); otherwise the shopper does, from the first.
+  const rateColumns = hasRateColumns(rate) ? rate!.columns! : undefined;
+  const optionPicks =
+    rateColumns != null &&
+    selected?.options?.[rateColumns.by] != null &&
+    rateColumns.values.some(
+      (v) => v.value === selected.options![rateColumns.by]
+    );
+  const itemColumn = rateColumns
+    ? optionPicks
+      ? selected!.options![rateColumns.by]
+      : rateColumns.values.some((v) => v.value === column)
+        ? column
+        : rateColumns.values[0]?.value
+    : undefined;
+
+  const addons: AddonChoice[] = listingAddons(listing).flatMap((addon, i) => {
+    const p = addonPrice(addon, forSale?.currency ?? cart.currency);
+    if (!p) return [];
+    const key = addon.productId ?? String(i);
+    const pick = addonPicks[key] ?? {};
+    const columns = addonColumns(p);
+    const required = addon.required === true;
+    return [
+      {
+        key,
+        addon,
+        price: p,
+        required,
+        chosen: required || pick.chosen === true,
+        columns,
+        column: columns
+          ? columns.values.some((v) => v.value === pick.column)
+            ? pick.column
+            : columns.values[0]?.value
+          : undefined,
+      },
+    ];
+  });
+  const chosenAddons = addons.filter((a) => a.chosen);
+
   const add = (): AddResult => {
     const fail = (message: string): AddResult => {
       const r: AddResult = { ok: false, message };
@@ -220,10 +311,29 @@ export function useListingSelection(
       price: forSale,
       quantity,
       ...(size ? { size } : {}),
+      ...(itemColumn ? { rateColumn: itemColumn } : {}),
       answers: carryDrafts(form, answers),
     });
     if (!line) return fail("This can't be bought online here.");
-    const result = cart.add(line);
+    const extras: CartLine[] = [];
+    for (const a of chosenAddons) {
+      const extra = addonLine({
+        listing,
+        addon: a.addon,
+        ...(a.column ? { rateColumn: a.column } : {}),
+        currency: line.currency,
+      });
+      if (!extra)
+        return fail(
+          a.columns
+            ? `Choose ${a.columns.by} for ${a.addon.name ?? "the add-on"}.`
+            : `${a.addon.name ?? "An add-on"} can't be bought online here.`
+        );
+      extras.push(extra);
+    }
+    const result = extras.length
+      ? cart.addMany([line, ...extras])
+      : cart.add(line);
     const outcome: AddResult = result.ok
       ? { ok: true, result }
       : { ok: false, message: refusalMessage(result.refusal), result };
@@ -256,6 +366,26 @@ export function useListingSelection(
     forSale,
     subscriptionOnly,
     rate,
+    columns: rateColumns && !optionPicks ? rateColumns : undefined,
+    column: itemColumn,
+    setColumn: (value) => {
+      setColumnState(value);
+      setAdded(null);
+    },
+    minQuantityText: minQuantityText(rate),
+    setupText: setupFeeText(rate, forSale?.currency, { locale }),
+    addons,
+    setAddonChosen: (key, chosen) => {
+      setAddonPicks((prev) => ({ ...prev, [key]: { ...prev[key], chosen } }));
+      setAdded(null);
+    },
+    setAddonColumn: (key, value) => {
+      setAddonPicks((prev) => ({
+        ...prev,
+        [key]: { ...prev[key], column: value },
+      }));
+      setAdded(null);
+    },
     bySize,
     basis,
     sizeDraft,

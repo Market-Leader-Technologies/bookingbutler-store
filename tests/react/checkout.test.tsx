@@ -193,7 +193,16 @@ describe("<Checkout>", () => {
       shippingMethodId: "pickup",
     });
     expect(onCheckout.mock.calls[0]![0]).toBe("https://pay.test/o/tok");
-    expect(cart.getSnapshot().lines).toHaveLength(0);
+    // The cart stays full: the server says when it was ordered.
+    expect(cart.getSnapshot().lines).toHaveLength(1);
+
+    // Sent again unchanged, it goes back to the same pay page: no second order.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to payment" })
+    );
+    await waitFor(() => expect(onCheckout).toHaveBeenCalledTimes(2));
+    expect(calls.filter((c) => c.path.endsWith("/checkout"))).toHaveLength(1);
+    expect(onCheckout.mock.calls[1]![0]).toBe("https://pay.test/o/tok");
   });
 
   it("puts a refused line size on the cart line", async () => {

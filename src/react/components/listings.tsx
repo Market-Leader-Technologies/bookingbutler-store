@@ -14,6 +14,7 @@ import {
   type ListListingsParams,
   type Listing,
   type ListingPage,
+  type PricingColumns,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
 import { useCart, useListingQuote, useLocale } from "../useCart";
@@ -262,24 +263,38 @@ export function AddToCartButton({
 
 // ─── Listing detail ──────────────────────────────────────────────────────────
 
-/** The server's price for the size and quantity typed (a one-line quote). */
+/**
+ * The server's price for the size, quantity and column chosen, with the
+ * add-ons taken and any setup fees (a quote of just those lines).
+ */
 function LinePrice({ s }: { s: ListingSelection }) {
+  const chosen = s.addons.filter((a) => a.chosen);
+  const addons = chosen.map((a) => ({
+    priceId: a.price.id!,
+    ...(a.column ? { rateColumn: a.column } : {}),
+  }));
+  const priced = Boolean(s.rate) || addons.length > 0;
   const quote = useListingQuote({
     ...(s.listing?.id ? { listingId: s.listing.id } : {}),
     ...(s.forSale?.id ? { priceId: s.forSale.id } : {}),
     quantity: s.quantityValid ? s.quantity : 1,
     ...(s.rate ? { rate: s.rate } : {}),
     ...(s.size ? { size: s.size } : {}),
-    enabled: Boolean(s.rate) && s.quantityValid && (!s.bySize || !!s.size),
+    ...(s.column ? { rateColumn: s.column } : {}),
+    addons,
+    enabled: priced && s.quantityValid && (!s.bySize || !!s.size),
   });
   const currency = quote.quote?.currency ?? s.forSale?.currency;
-  if (!s.rate || !s.quantityValid) return null;
+  if (!priced || !s.quantityValid) return null;
   if (s.bySize && !s.size)
     return (
       <p className="bb-line-price bb-hint">Enter the size to see the price.</p>
     );
   const line = quote.line;
-  if (line?.amountCents != null)
+  const more = [...quote.addonLines, ...quote.extraLines].filter(
+    (l): l is NonNullable<typeof l> => l != null
+  );
+  if (line?.amountCents != null && more.length === 0)
     return (
       <p className="bb-line-price" role="status" data-state="ready">
         <Money
@@ -294,6 +309,50 @@ function LinePrice({ s }: { s: ListingSelection }) {
             <Money cents={line.unitAmountCents} currency={currency} /> each
           </span>
         )}
+      </p>
+    );
+  if (line?.amountCents != null)
+    return (
+      <div className="bb-line-price" role="status" data-state="ready">
+        <dl className="bb-totals">
+          <div className="bb-totals__row">
+            <dt>
+              {s.listing?.name ?? "Item"} × {s.quantity}
+            </dt>
+            <dd>
+              <Money cents={line.amountCents} currency={currency} />
+            </dd>
+          </div>
+          {more.map((l, i) => (
+            <div className="bb-totals__row" key={i}>
+              <dt>
+                {l.name}
+                {l.kind === "addon" && l.quantity != null
+                  ? ` × ${l.quantity}`
+                  : ""}
+              </dt>
+              <dd>
+                <Money cents={l.amountCents} currency={currency} />
+              </dd>
+            </div>
+          ))}
+          <div className="bb-totals__row">
+            <dt>Total</dt>
+            <dd>
+              <Money
+                cents={quote.quote?.subtotalCents}
+                currency={currency}
+                className="bb-line-price__amount"
+              />
+            </dd>
+          </div>
+        </dl>
+      </div>
+    );
+  if (quote.failure?.kind === "belowMinimum")
+    return (
+      <p className="bb-line-price bb-hint" data-state="error">
+        {s.minQuantityText ?? quote.failure.message}
       </p>
     );
   const sizeError = quote.sizeErrors?.[0];
@@ -322,6 +381,39 @@ function LinePrice({ s }: { s: ListingSelection }) {
     <p className="bb-line-price bb-hint" data-state="loading">
       Working out the price…
     </p>
+  );
+}
+
+/** A picker for a price's column: titled with `columns.by`, offering its values. */
+function ColumnPicker({
+  columns,
+  value,
+  onChange,
+  id,
+}: {
+  columns: PricingColumns;
+  value: string | undefined;
+  onChange: (value: string) => void;
+  id: string;
+}) {
+  return (
+    <div className="bb-field bb-column">
+      <label className="bb-label" htmlFor={id}>
+        {columns.by}
+      </label>
+      <select
+        id={id}
+        className="bb-input bb-select"
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        {columns.values.map((v) => (
+          <option key={v.value} value={v.value}>
+            {v.value}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 
@@ -458,6 +550,7 @@ export function ListingDetail({
           {price?.rate && (
             <RateTable rate={price.rate} currency={price.currency} />
           )}
+          {s.setupText && <p className="bb-hint">{s.setupText}</p>}
           {s.termsText && (
             <p className="bb-listing__terms">
               {s.termsText}
@@ -515,6 +608,57 @@ export function ListingDetail({
             </fieldset>
           )}
 
+          {s.columns && (
+            <ColumnPicker
+              columns={s.columns}
+              value={s.column}
+              onChange={s.setColumn}
+              id={`bb-listing-column-${listing.id}`}
+            />
+          )}
+
+          {s.addons.length > 0 && (
+            <fieldset className="bb-addons">
+              <legend className="bb-label">Add-ons</legend>
+              {s.addons.map((a) => {
+                const id = `bb-addon-${listing.id}-${a.key}`;
+                return (
+                  <div
+                    key={a.key}
+                    className="bb-addon"
+                    data-required={a.required ? "" : undefined}
+                  >
+                    <label className="bb-check" htmlFor={id}>
+                      <input
+                        id={id}
+                        className="bb-checkbox"
+                        type="checkbox"
+                        checked={a.chosen}
+                        disabled={a.required}
+                        onChange={(e) =>
+                          s.setAddonChosen(a.key, e.target.checked)
+                        }
+                      />{" "}
+                      {a.addon.name ?? "Add-on"}{" "}
+                      <span className="bb-hint">
+                        {priceText(a.price, { locale })}
+                        {a.required ? " · required" : ""}
+                      </span>
+                    </label>
+                    {a.chosen && a.columns && (
+                      <ColumnPicker
+                        columns={a.columns}
+                        value={a.column}
+                        onChange={(v) => s.setAddonColumn(a.key, v)}
+                        id={`${id}-column`}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </fieldset>
+          )}
+
           {s.form.length > 0 && (
             <fieldset className="bb-listing__form">
               <legend className="bb-label">Your details for this item</legend>
@@ -545,6 +689,9 @@ export function ListingDetail({
             <div className="bb-field bb-listing__qty">
               <label className="bb-label" htmlFor={`bb-qty-${listing.id}`}>
                 Quantity
+                {s.minQuantityText && (
+                  <span className="bb-hint"> ({s.minQuantityText})</span>
+                )}
               </label>
               <input
                 id={`bb-qty-${listing.id}`}

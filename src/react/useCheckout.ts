@@ -28,6 +28,7 @@ import {
   useCartQuote,
   useCheckoutFeedback,
   useCheckoutQuote,
+  useRequiredAddonRepair,
   useShippingOptions,
   type CartQuoteResult,
   type ShippingOptionsResult,
@@ -81,7 +82,11 @@ export interface UseCheckoutResult {
   lineErrors: Record<string, FieldErrors>;
   submitting: boolean;
   canSubmit: boolean;
-  /** Validates, makes the order, empties the cart and goes to the pay page. */
+  /**
+   * Validates, makes the order and goes to the pay page. The cart stays as
+   * it is: the server empties the stored cart once the order is placed, and
+   * the cart reads that back when the shopper returns.
+   */
   submit(): Promise<Order | undefined>;
 }
 
@@ -89,8 +94,12 @@ export interface UseCheckoutResult {
  * The checkout form's state and rules, for `<Checkout>` or a page of your
  * own. The figures are the server's: the taxed quote is asked only once
  * delivery is chosen (and addressed), and `includeTax` is never sent before.
- * Submitting sends `{listingId, priceId, quantity, size?, fields?}` lines,
- * never amounts, then redirects to the returned `checkoutUrl`.
+ * Submitting sends `{listingId, priceId, quantity, size?, rateColumn?,
+ * fields?}` lines, never amounts, with the stored cart's `cartToken`, then
+ * redirects to the returned `checkoutUrl`. The cart is not cleared: a
+ * shopper back from the pay page without paying finds it as it was. Sent
+ * again unchanged in the same visit, it goes back to the same pay page
+ * rather than making a second order.
  */
 export function useCheckout({
   onCheckout,
@@ -111,6 +120,8 @@ export function useCheckout({
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const refs = useRef<Partial<Record<CheckoutField, HTMLElement>>>({});
+  /** The last order made in this visit, and the request it was made from. */
+  const lastOrder = useRef<{ key: string; order: Order } | null>(null);
   const { lines } = cart;
   const failure = feedback.failure;
   const setFailure = useCallback(
@@ -154,6 +165,7 @@ export function useCheckout({
       deliveryReady && shippingSettled && !shippingFailed && lines.length > 0,
   });
   const sizesMissing = lines.some(lineNeedsSize);
+  useRequiredAddonRepair(goods.failure ?? failure);
   const nameMissing = contact.name.trim() === "";
   const emailInvalid = !EMAIL_SHAPE.test(contact.email.trim());
 
@@ -224,9 +236,12 @@ export function useCheckout({
   };
 
   const placed =
-    failure?.kind === "invalid" &&
-    (failure.lineIndex != null ||
-      (failure.field != null && failure.field !== "lines"));
+    ((failure?.kind === "belowMinimum" ||
+      failure?.kind === "priceUnavailable") &&
+      failure.lineIndex != null) ||
+    (failure?.kind === "invalid" &&
+      (failure.lineIndex != null ||
+        (failure.field != null && failure.field !== "lines")));
   const closed = [failure, goods.failure, taxed.failure].find(
     (f): f is StoreFailure => f?.kind === "closed"
   );
@@ -270,10 +285,30 @@ export function useCheckout({
     }
     setSubmitting(true);
     setFailure(null);
+    const go = (url: string, order: Order) => {
+      if (onCheckout) onCheckout(url, order);
+      else redirectToCheckout(url);
+    };
     try {
-      const order = await client.checkout(
-        checkoutRequest(cart.cart, contact, deliveryChoice)
+      // The stored cart has its token (and the latest lines) before the
+      // order is tied to it.
+      await cart.store.flush().catch(() => {});
+      const body = checkoutRequest(
+        cart.store.getSnapshot(),
+        contact,
+        deliveryChoice,
+        {
+          cartToken: cart.store.token(),
+        }
       );
+      const key = JSON.stringify(body);
+      const last = lastOrder.current;
+      if (last?.key === key && last.order.checkoutUrl) {
+        // Unchanged since the order this visit made: pay that one.
+        go(last.order.checkoutUrl, last.order);
+        return last.order;
+      }
+      const order = await client.checkout(body);
       const url = order.checkoutUrl;
       if (!url) {
         setFailure({
@@ -282,16 +317,16 @@ export function useCheckout({
         });
         return order;
       }
-      // The order holds the cart now; a cart left full invites a second order.
-      cart.clear();
-      if (onCheckout) onCheckout(url, order);
-      else redirectToCheckout(url);
+      lastOrder.current = { key, order };
+      go(url, order);
       return order;
     } catch (err) {
       const refused = classifyError(err, {
         lineNames: lines.map(cartLineName),
       });
       setFailure(refused);
+      // Already ordered from this cart (paid in another tab): it is finished.
+      if (refused.kind === "cartOrdered") cart.store.discard();
       // ADDRESS_REQUIRED keeps the delivery choice: only the address is missing.
       if (refused.kind === "invalid" && refused.refetchShipping) {
         setMethodId(undefined);

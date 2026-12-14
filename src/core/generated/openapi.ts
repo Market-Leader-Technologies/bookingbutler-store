@@ -5,6 +5,159 @@
  */
 /* eslint-disable */
 export interface paths {
+    "/api/v1/public/carts/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a stored cart by its token
+         * @description Unauthenticated; the token is the access control. The cart's lines as saved, each with its listing's name and option values as they are now and whether the store still sells it (available). status is ordered once an order made from the cart was placed: it then has no lines, and the page forgets the token and starts a new cart when the shopper next adds something. Read it when a storefront page loads and when the shopper comes back from the pay page. 404 for an unknown token, and for a cart deleted after 30 days without a change.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Cart token */
+                    token: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.PublicCartResponse"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.PublicRateLimitedResponse"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+        /**
+         * Save a stored cart's lines
+         * @description Unauthenticated; the token is the access control. Replaces the cart's lines with the ones sent, all of them; an empty list empties the cart. Call it after each change the shopper makes (debounced). Lines are checked for shape only, as on create. 409 with code CART_ORDERED when an order was placed from the cart: it is finished, so forget the token and start a new cart.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Cart token */
+                    token: string;
+                };
+                cookie?: never;
+            };
+            /** @description The cart's lines */
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["handlers.PublicCartRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.PublicCartResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.ValidationErrorResponse"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+                /** @description An order was placed from the cart (code CART_ORDERED) */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.ConflictErrorResponse"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.PublicRateLimitedResponse"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/orders/{token}": {
         parameters: {
             query?: never;
@@ -255,6 +408,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/public/stores/{storeId}/carts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a stored cart
+         * @description Unauthenticated. Starts a cart at a store and returns its token, which the page keeps (it is the only way back to the cart). The body is optional: lines start the cart with them. A stored cart is the shopper's draft, kept so that a page can ask the server whether it was ordered instead of guessing: send its token as cartToken at checkout, and when that order is placed the cart is emptied and its status becomes ordered. A checkout nobody pays for leaves the cart as it was, so a shopper who comes back from the pay page finds it. Lines are checked for shape only (at most 50, 1 to 999 of each, answers bounded); POST /public/stores/{storeId}/quote says what they come to and whether they can be bought. Nothing here prices anything. A cart nothing has changed for 30 days is deleted. 404 for a store that is not public; a temporary store past its closing time refuses with code STORE_CLOSED.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    /** @description Store ID */
+                    storeId: string;
+                };
+                cookie?: never;
+            };
+            /** @description The lines to start with */
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["handlers.PublicCartRequest"];
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.PublicCartResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.ValidationErrorResponse"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.PublicRateLimitedResponse"];
+                    };
+                };
+                /** @description Internal Server Error */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/public/stores/{storeId}/checkout": {
         parameters: {
             query?: never;
@@ -266,7 +506,7 @@ export interface paths {
         put?: never;
         /**
          * Check out a store cart
-         * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 50 lines of at most 999 each. When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe account); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED.
+         * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 50 lines of at most 999 each. When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe account); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED. Lines are priced together, as POST /public/stores/{storeId}/quote prices them: the lines of one listing count as one run for a price with quantity breaks, an add-on line (a price from the listing's addons) is charged for the listing's items in the cart, and the setup fees the prices charge once are added as lines of their own (kind setup). Refused with a code: BELOW_MINIMUM_QUANTITY when a listing's items come to fewer than a price's minimum, ADDON_REQUIRED when an add-on the listing requires is missing, PRICE_UNAVAILABLE when a price cannot be worked out. With cartToken the order is tied to a stored cart, which is emptied when the order is placed; 409 with code CART_ORDERED when an order was already placed from it.
          */
         post: {
             parameters: {
@@ -312,6 +552,15 @@ export interface paths {
                         "application/json": {
                             [key: string]: string;
                         };
+                    };
+                };
+                /** @description The cart was already ordered (code CART_ORDERED), or an upload was used by another order */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["handlers.ConflictErrorResponse"];
                     };
                 };
                 /** @description Too Many Requests */
@@ -545,7 +794,7 @@ export interface paths {
         put?: never;
         /**
          * Price a cart
-         * @description Unauthenticated. What a checkout of this cart would charge, worked out by the checkout's own code, so a page shows these figures and adds nothing up itself: each line's amount (a price with a rate, by length, area, volume or weight, in tiers, with a minimum, is priced from the line's quantity and size, so call this as the shopper types a size), its payment timing and the part due now (a deposit, or 0 for a line invoiced later), the subtotal, and the due-now and balance split. With shippingMethodId (and shippingAddress for a delivered method), the shipping charge too; with includeTax, the tax and the total, as the checkout will charge them (complete true). Send includeTax at the checkout step only: with Stripe Tax each tax quote is a calculation on the shop's account. Refused as a checkout is: a price not for sale in its listing, a size missing for a price by size (400 keyed lines[i].size) or sent for a price that is not, a delivery method not offered for this cart or address (400, code DELIVERY_METHOD_UNAVAILABLE), and a closed store (400, code STORE_CLOSED). 503 when tax could not be worked out just now. Nothing is stored.
+         * @description Unauthenticated. What a checkout of this cart would charge, worked out by the checkout's own code, so a page shows these figures and adds nothing up itself: each line's amount (a price with a rate, by length, area, volume or weight, in tiers, with a minimum, is priced from the line's quantity and size, so call this as the shopper types a size), its payment timing and the part due now (a deposit, or 0 for a line invoiced later), the subtotal, and the due-now and balance split. With shippingMethodId (and shippingAddress for a delivered method), the shipping charge too; with includeTax, the tax and the total, as the checkout will charge them (complete true). Send includeTax at the checkout step only: with Stripe Tax each tax quote is a calculation on the shop's account. Refused as a checkout is: a price not for sale in its listing, a size missing for a price by size (400 keyed lines[i].size) or sent for a price that is not, a delivery method not offered for this cart or address (400, code DELIVERY_METHOD_UNAVAILABLE), and a closed store (400, code STORE_CLOSED). 503 when tax could not be worked out just now. Nothing is stored. The lines are priced together: those of one listing are a run, so a price with quantity breaks reads the listing's items in the cart (6 S and 6 2XL of a shirt are priced as 12), and an add-on line is charged for those items. A price in columns takes rateColumn (400 keyed lines[i].rateColumn otherwise). lines[i] answers the i-th line sent; after them come the setup fees the prices charge once (kind setup), which the checkout adds too. Refused as the checkout is, with the same codes: BELOW_MINIMUM_QUANTITY (keyed lines[i].quantity), ADDON_REQUIRED (keyed lines), PRICE_UNAVAILABLE (keyed lines[i].priceId), and an add-on with none of its listing's items in the cart.
          */
         post: {
             parameters: {
@@ -816,13 +1065,50 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /** @enum {string} */
-        "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "NOTHING_TO_PAY";
+        "errors.ConflictErrorCode": "CART_ORDERED" | "CUSTOM_DOMAIN_IN_USE";
+        /** @enum {string} */
+        "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "SUB_ACCOUNT_CAPABILITIES_FROM_PLAN" | "NOTHING_TO_PAY" | "COPY_SOURCE_CONFIG_INVALID" | "JOB_NOT_READY_FOR_PRODUCTION" | "RECORD_LINK_EXPIRED" | "PRODUCT_IN_USE" | "BELOW_MINIMUM_QUANTITY" | "PRICE_UNAVAILABLE" | "ADDON_REQUIRED" | "PHOTO_MODEL_CANNOT_READ" | "PHOTO_NOT_AN_IMAGE" | "PHOTO_TOO_LARGE" | "PHOTO_NOT_PREPARED";
+        "handlers.ConflictErrorResponse": {
+            code?: components["schemas"]["errors.ConflictErrorCode"];
+            error?: string;
+        };
         "handlers.LinePricing": {
             basis?: components["schemas"]["pricing.Basis"];
+            /**
+             * @description Column is the column the line was priced in when its rate has a
+             *     second dimension, and ColumnBy what that dimension is called: "2" of
+             *     "Ink colours". Both absent for a rate that is tiers alone.
+             */
+            column?: string;
+            columnBy?: string;
             /** @description ItemMeasure is one item's measure; absent for a rate per item. */
             itemMeasure?: number;
+            /**
+             * @description Level is the rule that priced the line: the product's own price, or
+             *     the pricing default of a category, a supplier or the organization.
+             *     MatrixID and MatrixName are the pricing matrix that rule named, as it
+             *     was called then ("from Tees default"); absent for a price's own rate.
+             *     All three are absent on a line written before they were recorded.
+             */
+            level?: components["schemas"]["models.PricingLevel"];
+            matrixId?: string;
+            matrixName?: string;
             /** @description MinimumApplied says the amount is the rate's minimum. */
             minimumApplied?: boolean;
+            /**
+             * @description OnCost is present when the amount was worked out from a cost, and
+             *     only for a caller with LIST_MATERIALS; the tier's marginBps or
+             *     markupBps is withheld with it, since either beside the price gives
+             *     the cost back.
+             */
+            onCost?: components["schemas"]["handlers.LinePricingOnCost"];
+            /**
+             * @description RunQuantity is the quantity the tier was found from when the rate is
+             *     tiered by run: every line of the line's run counted together, or the
+             *     line's own quantity when it is in no run. Absent for a rate not
+             *     tiered by run.
+             */
+            runQuantity?: number;
             /**
              * @description Tier is the tier the line reached; the highest one used, when the
              *     rate is graduated.
@@ -834,6 +1120,11 @@ export interface components {
              *     measure in unit (squared for an area, cubed for a volume).
              */
             units?: number;
+        };
+        "handlers.LinePricingOnCost": {
+            costCents?: number;
+            floorApplied?: boolean;
+            unitCents?: number;
         };
         "handlers.ListingDepositBody": {
             amountCents?: number;
@@ -888,15 +1179,55 @@ export interface components {
             taxBreakdown?: components["schemas"]["models.TaxComponent"][];
             taxCents?: number;
         };
+        "handlers.PricingColumn": {
+            /**
+             * @description Setups is how many setup fees a run in this column pays: 2 for a
+             *     two-colour print. 1 when omitted.
+             */
+            setups?: number;
+            /** @description Value is the option value that picks the column ("2", "2XL"). */
+            value: string;
+        };
+        "handlers.PricingColumns": {
+            /**
+             * @description By names the option that picks the column, as the client knows it
+             *     ("Ink colours", "Size").
+             */
+            by: string;
+            values: components["schemas"]["handlers.PricingColumn"][];
+        };
         "handlers.PricingRate": {
             basis: components["schemas"]["pricing.Basis"];
+            cell?: components["schemas"]["pricing.CellKind"];
+            columns?: components["schemas"]["handlers.PricingColumns"];
+            floorFromList?: boolean;
             minimumCents?: number;
+            minQuantity?: number;
             mode?: components["schemas"]["pricing.TierMode"];
+            setupCents?: number;
             tierBy?: components["schemas"]["pricing.TierBy"];
             tiers: components["schemas"]["handlers.PricingTier"][];
             unit?: components["schemas"]["pricing.Unit"];
         };
         "handlers.PricingTier": {
+            /**
+             * @description Cells is the tier's figure in each column, by the column's value, on
+             *     a rate with columns: cents, or basis points when the rate's cell is
+             *     margin or markup. One for every column, in place of the figures above.
+             */
+            cells?: {
+                [key: string]: number;
+            };
+            /**
+             * @description MarginBps is the tier's margin on cost in basis points (4000 is 40%),
+             *     on a rate whose cell is margin; less than 10000.
+             */
+            marginBps?: number;
+            /**
+             * @description MarkupBps is the tier's markup on cost in basis points, on a rate
+             *     whose cell is markup.
+             */
+            markupBps?: number;
             perUnits?: number;
             /**
              * @description Start is where the tier begins, in what the rate's tierBy counts. One
@@ -909,11 +1240,45 @@ export interface components {
             id?: string;
             name?: string;
         };
+        "handlers.PublicCartLineResponse": {
+            available?: boolean;
+            /** @description Fields are the line's answers as they were saved, by field key. */
+            fields?: {
+                [key: string]: unknown;
+            };
+            listingId?: string;
+            /**
+             * @description Name is the listing's name as it is now (the add-on's, for an add-on
+             *     line) and Options the option's values. Available is false when the
+             *     store no longer sells the line; a quote of the cart would refuse it,
+             *     so the page offers to take it out.
+             */
+            name?: string;
+            options?: components["schemas"]["models.ListingOptions"];
+            priceId?: string;
+            quantity?: number;
+            rateColumn?: string;
+            size?: components["schemas"]["LineSize"];
+            /**
+             * @description Uploads are the files the line's file answers name, for a page to
+             *     show by name, while a checkout can still use them. A token in fields
+             *     with no entry here has expired (24 hours after it was sent) or was
+             *     used by another checkout: ask for the file again.
+             */
+            uploads?: components["schemas"]["handlers.PublicCheckoutUploadResponse"][];
+        };
         "handlers.PublicCartQuoteLine": {
             amountCents?: number;
             depositRefundable?: boolean;
             dueNowCents?: number;
+            /**
+             * @description Kind is item for something bought, addon for an add-on done to a
+             *     listing's items (a print), setup for a fee charged once. Name is what
+             *     the line is called: the listing, the add-on, or "<name> setup".
+             */
+            kind?: components["schemas"]["models.LineKind"];
             listingId?: string;
+            name?: string;
             /**
              * @description PaymentTiming is when the line is paid for, and DueNowCents what of
              *     amountCents the checkout charges (a deposit; 0 for a line invoiced
@@ -926,6 +1291,10 @@ export interface components {
              *     multiplied, and whether the minimum applied.
              */
             pricing?: components["schemas"]["handlers.LinePricing"];
+            /**
+             * @description Quantity is what the line is charged for. An add-on's is the
+             *     listing's items in the cart, whatever was sent.
+             */
             quantity?: number;
             size?: components["schemas"]["LineSize"];
             /** @description TaxCents is the tax on the line's due-now part; 0 until complete. */
@@ -983,6 +1352,23 @@ export interface components {
             taxNote?: string;
             totalCents?: number;
         };
+        "handlers.PublicCartRequest": {
+            lines?: components["schemas"]["handlers.PublicCheckoutLineRequest"][];
+        };
+        "handlers.PublicCartResponse": {
+            lines?: components["schemas"]["handlers.PublicCartLineResponse"][];
+            /** @description OrderedAt is when an order made from the cart was placed. */
+            orderedAt?: string;
+            status?: components["schemas"]["handlers.PublicCartStatus"];
+            storeId?: string;
+            token?: string;
+            updatedAt?: string;
+        };
+        /**
+         * @description open while the shopper is filling it; ordered once an order made from it was placed, and then it has no lines and takes none
+         * @enum {string}
+         */
+        "handlers.PublicCartStatus": "open" | "ordered";
         "handlers.PublicCheckoutLineRequest": {
             /**
              * @description Fields answer the line's form (the listing's fields, and its option's),
@@ -999,6 +1385,13 @@ export interface components {
             priceId: string;
             quantity: number;
             /**
+             * @description RateColumn picks the column of a price in columns
+             *     (prices[].rate.columns): one of its values, the ink colours of a print.
+             *     Required for such a price (400 keyed lines[i].rateColumn, naming the
+             *     values) and refused for any other.
+             */
+            rateColumn?: string;
+            /**
              * @description Size is one item's dimensions, for a price that carries a rate by
              *     length, area, volume or weight (options[].prices[].rate): required for such a
              *     price, refused for any other. The server works the amount out; POST
@@ -1007,8 +1400,21 @@ export interface components {
             size?: components["schemas"]["LineSize"];
         };
         "handlers.PublicCheckoutRequest": {
+            /**
+             * @description CartToken is the stored cart being checked out (POST
+             *     /public/stores/{storeId}/carts). The order is tied to it, and placing
+             *     the order empties the cart. Lines sent with it are what is ordered,
+             *     and the cart is saved to match. 404 for a token that is not a cart of
+             *     this store; 409 with code CART_ORDERED for a cart an order was already
+             *     placed from.
+             */
+            cartToken?: string;
             email: string;
-            lines: components["schemas"]["handlers.PublicCheckoutLineRequest"][];
+            /**
+             * @description Lines are what is bought. Required, unless cartToken names a stored
+             *     cart: then they may be left out, and the cart's lines are ordered.
+             */
+            lines?: components["schemas"]["handlers.PublicCheckoutLineRequest"][];
             /**
              * @description Name and Email are who is buying: the shop finds or makes its contact
              *     by the email when the payment settles, and Stripe sends the receipt
@@ -1033,6 +1439,13 @@ export interface components {
             shippingMethodId?: string;
         };
         "handlers.PublicCheckoutUploadResponse": {
+            /**
+             * @description ContentType is what the file was stored as: the type its name says,
+             *     except for an SVG, which is image/svg+xml only when it is a plain
+             *     drawing and text/plain when it holds more (a script, a DOCTYPE as
+             *     Illustrator writes, an embedded image). Either way the shop gets the
+             *     file; show a picture preview only for an image type.
+             */
             contentType?: string;
             /** @description ExpiresAt is when an upload no checkout claimed is deleted. */
             expiresAt?: string;
@@ -1082,6 +1495,17 @@ export interface components {
             templateId?: string;
             typography?: components["schemas"]["models.FontFamily"];
         };
+        "handlers.PublicListingAddonResponse": {
+            name?: string;
+            prices?: components["schemas"]["handlers.PublicPriceResponse"][];
+            productId?: string;
+            /**
+             * @description Required says a cart that buys from the listing must take it; the
+             *     quote and the checkout refuse one that does not (code ADDON_REQUIRED).
+             */
+            required?: boolean;
+            thumbnail?: components["schemas"]["handlers.PublicFileResponse"];
+        };
         "handlers.PublicListingListResponse": {
             hasMore?: boolean;
             listings?: components["schemas"]["handlers.PublicListingResponse"][];
@@ -1115,6 +1539,11 @@ export interface components {
             thumbnail?: components["schemas"]["handlers.PublicFileResponse"];
         };
         "handlers.PublicListingResponse": {
+            /**
+             * @description Addons are the add-ons a shopper can take with the listing's items, in
+             *     the shop's order; empty on a card (view=card).
+             */
+            addons?: components["schemas"]["handlers.PublicListingAddonResponse"][];
             categories?: components["schemas"]["models.LinkedRecordRef"][];
             currency?: components["schemas"]["models.CurrencyCode"];
             deposit?: components["schemas"]["handlers.ListingDepositBody"];
@@ -1162,6 +1591,11 @@ export interface components {
             id?: string;
             jobId?: string;
             jobTypeId?: string;
+            /**
+             * @description Kind is how the line counted in its run: an item, an addon done to
+             *     the run's items (a print), or a setup fee the run paid once.
+             */
+            kind?: components["schemas"]["models.LineKind"];
             listingId?: string;
             /**
              * @description Name is the listing's name and Options the option chosen, by option
@@ -1179,7 +1613,20 @@ export interface components {
             priceId?: string;
             pricing?: components["schemas"]["handlers.LinePricing"];
             productId?: string;
-            quantity?: number;
+            /**
+             * @description Quantity is a decimal string, never a JSON number: it multiplies into
+             *     cents. Whole on a store order ("2"); a line from an estimate may be
+             *     fractional ("1.5" hours).
+             * @example 1.5
+             */
+            quantity?: string;
+            /**
+             * @description RunID is the line's run, the lines of one design whose quantities
+             *     counted together when they were priced, and RunLabel what it is
+             *     called; both absent on a line on its own.
+             */
+            runId?: string;
+            runLabel?: string;
             /**
              * @description Size is one item's dimensions when the price is by length, area or
              *     volume, and Pricing how amountCents was then reached.
@@ -1262,12 +1709,31 @@ export interface components {
         "handlers.PublicPriceResponse": {
             cadence?: components["schemas"]["models.BillingCadence"];
             currency?: components["schemas"]["models.CurrencyCode"];
+            /**
+             * @description FromCents is the least one unit comes to at this price today: one
+             *     unit, or each at rate.minQuantity when a line may not be one; in the
+             *     rate's first column. Absent when it cannot be said without a size.
+             *     Show it as "from"; unitAmountCents is 0 on a price the server works
+             *     out.
+             */
+            fromCents?: number;
             id?: string;
+            /**
+             * @description Kind is standard for what an option sells at, addon for an add-on's
+             *     price.
+             */
+            kind?: components["schemas"]["models.PriceKind"];
             /**
              * @description Rate is present when the price is by size, in tiers or has a minimum:
              *     draw a size input for a basis of length, area, volume or weight, show the
              *     tiers as a price table, and ask the server what a line comes to.
              *     unitAmountCents is then the first tier's amount ("from").
+             *
+             *     For a price the server works out (on a pricing matrix, on a cost, in
+             *     columns, or with breaks read from the whole run) it is the rate that
+             *     prices it now, without the shop's margin: draw rate.columns as a picker
+             *     and send the choice as the line's rateColumn, show rate.minQuantity and
+             *     rate.setupCents, and ask the quote for every amount.
              */
             rate?: components["schemas"]["handlers.PricingRate"];
             taxBehavior?: components["schemas"]["models.PriceTaxBehavior"];
@@ -1375,12 +1841,17 @@ export interface components {
         /** @enum {string} */
         "models.CustomFieldType": "string" | "number" | "integer" | "money" | "boolean" | "date" | "object" | "single_select" | "multi_select" | "multiline" | "html" | "url" | "phone" | "contact" | "company" | "user" | "address" | "file" | "files";
         /**
-         * @description How a deposit is worked out: a fixed amount per unit, or a percentage of the line
+         * @description How a deposit is worked out: a fixed amount (per unit on a listing, for the whole offer on an estimate), or a percentage
          * @enum {string}
          */
         "models.DepositKind": "amount" | "percent";
         /** @enum {string} */
         "models.FontFamily": "inter" | "roboto" | "open-sans" | "lato" | "montserrat" | "merriweather" | "playfair-display";
+        /**
+         * @description How a line counts among the lines it is priced with: a thing sold, whose quantity is part of its run's (item); something done to the run's items, such as a print, whose quantity is theirs (addon); or a fee the run pays once (setup)
+         * @enum {string}
+         */
+        "models.LineKind": "item" | "addon" | "setup";
         "models.LinkedRecordRef": {
             id?: string;
             label?: string;
@@ -1398,8 +1869,18 @@ export interface components {
          * @enum {string}
          */
         "models.PaymentTiming": "full_at_checkout" | "deposit_at_checkout" | "invoice_later";
+        /**
+         * @description What a price sells: the product itself (standard), or something done to what is sold, such as a print, priced on the pieces it goes on (addon)
+         * @enum {string}
+         */
+        "models.PriceKind": "standard" | "addon";
         /** @enum {string} */
         "models.PriceTaxBehavior": "exclusive" | "inclusive" | "unspecified";
+        /**
+         * @description Which rule priced something: its own price (price), the default of a catalog category it is in (category), its supplier's default (supplier), or the organization's default (organization)
+         * @enum {string}
+         */
+        "models.PricingLevel": "price" | "category" | "supplier" | "organization";
         /**
          * @description How an order gets to its customer: collected at the shop (pickup), delivered by the shop inside a region (local_delivery), or shipped for a fixed price, optionally only inside a region (flat_rate)
          * @enum {string}
@@ -1436,10 +1917,15 @@ export interface components {
          */
         "pricing.Basis": "quantity" | "length" | "area" | "volume" | "weight";
         /**
-         * @description What places a line in a tier: how many units (quantity), the measure of one item (item), or the measure of the whole line (total)
+         * @description What a rate's figures are: cents (the default), a margin on cost (the price is cost ÷ (1 − margin)), or a markup on cost (the price is cost × (1 + markup)). Margin 40% on $6.00 is $10.00; markup 40% on $6.00 is $8.40
          * @enum {string}
          */
-        "pricing.TierBy": "quantity" | "item" | "total";
+        "pricing.CellKind": "cents" | "margin" | "markup";
+        /**
+         * @description What places a line in a tier: how many units (quantity), the measure of one item (item), the measure of the whole line (total), or how many units the line's run has across all its lines (run)
+         * @enum {string}
+         */
+        "pricing.TierBy": "quantity" | "item" | "total" | "run";
         /**
          * @description How a tier applies: the whole line at the rate of the tier it reaches (volume), or each part of the line at the rate of the tier that part falls in (graduated)
          * @enum {string}
