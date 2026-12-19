@@ -30,12 +30,13 @@ const print = {
       currency: "USD",
       unitAmountCents: 0,
       fromCents: 150,
+      ask: ["Ink colours"],
       rate: {
         basis: "quantity",
         tiers: [{ start: 1 }],
         columns: {
-          by: "Ink colours",
-          values: [{ value: "1" }, { value: "2", setups: 2 }],
+          axes: [{ name: "Ink colours" }],
+          values: [{ at: ["1"] }, { at: ["2"], setups: 2 }],
         },
       },
     },
@@ -104,17 +105,21 @@ describe("add-ons", () => {
     price: tee.options![0]!.prices![0]!,
     quantity: 6,
   })!;
-  const ink = (column: string) =>
-    addonLine({ listing: tee, addon: print, rateColumn: column })!;
+  const ink = (n: string) =>
+    addonLine({
+      listing: tee,
+      addon: print,
+      rateChoices: { "Ink colours": n },
+    })!;
 
-  it("is a line of its own, sent with quantity 1 and its column", () => {
+  it("is a line of its own, sent with quantity 1 and its choices", () => {
     expect(ink("2")).toMatchObject({
       listingId: "tee",
       priceId: "price-print",
       kind: "addon",
-      rateColumn: "2",
+      rateChoices: { "Ink colours": "2" },
       required: true,
-      optionLabel: "Ink colours: 2",
+      ask: ["Ink colours"],
     });
     expect(addonLine({ listing: tee, addon: print })).toBeUndefined();
     const cart = applyCartAction(EMPTY_CART, {
@@ -127,13 +132,13 @@ describe("add-ons", () => {
         listingId: "tee",
         priceId: "price-print",
         quantity: 1,
-        rateColumn: "2",
+        rateChoices: { "Ink colours": "2" },
       },
     ]);
     expect(cartItemCount(cart)).toBe(6);
   });
 
-  it("tells two columns apart, and adds the same column once", () => {
+  it("tells two choices apart, and adds the same one once", () => {
     let cart = add(EMPTY_CART, item);
     cart = add(cart, ink("1"));
     cart = add(cart, ink("2"));
@@ -170,10 +175,19 @@ describe("add-ons", () => {
 
   it("finds the required add-ons a cart is missing", () => {
     const cart = add(EMPTY_CART, item);
-    expect(missingRequiredAddons(cart.lines, [tee])).toEqual([
-      expect.objectContaining({ priceId: "price-print", rateColumn: "1" }),
-    ]);
-    expect(missingRequiredAddons(add(cart, ink("2")).lines, [tee])).toEqual([]);
+    expect(missingRequiredAddons(cart.lines, [tee])).toEqual({
+      lines: [
+        expect.objectContaining({
+          priceId: "price-print",
+          rateChoices: { "Ink colours": "1" },
+        }),
+      ],
+      toChoose: [],
+    });
+    expect(missingRequiredAddons(add(cart, ink("2")).lines, [tee])).toEqual({
+      lines: [],
+      toChoose: [],
+    });
   });
 });
 
@@ -200,18 +214,21 @@ describe("new refusals", () => {
       lineNames: ["Tee (Size: S)", "Front print"],
     });
 
-  it("BELOW_MINIMUM_QUANTITY names the line and keeps the server's words", () => {
+  it("BELOW_MINIMUM_QUANTITY says what the server says, which names the item", () => {
     expect(
       refused(400, {
         error: "validation failed",
         code: "BELOW_MINIMUM_QUANTITY",
-        details: { "lines[0].quantity": "the minimum is 12; the cart has 6" },
+        details: {
+          "lines[0].quantity":
+            "Tee needs at least 12 pieces, and the cart has 6",
+        },
       })
     ).toEqual({
       kind: "belowMinimum",
       code: "BELOW_MINIMUM_QUANTITY",
       lineIndex: 0,
-      message: "Tee (Size: S): The minimum is 12; the cart has 6",
+      message: "Tee needs at least 12 pieces, and the cart has 6",
     });
   });
 

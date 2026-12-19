@@ -340,7 +340,7 @@ describe("cartFromStored", () => {
         listingId: "listing-9",
         priceId: "p9",
         quantity: 3,
-        rateColumn: "2",
+        rateChoices: { "Ink colours": "2" },
         name: "Tee",
         options: { Colour: "Red" },
         available: true,
@@ -351,7 +351,7 @@ describe("cartFromStored", () => {
     expect(next.lines[0]).toMatchObject({
       listingId: "listing-9",
       quantity: 3,
-      rateColumn: "2",
+      rateChoices: { "Ink colours": "2" },
       name: "Tee",
       optionLabel: "Colour: Red",
       fields: { note: "hello" },

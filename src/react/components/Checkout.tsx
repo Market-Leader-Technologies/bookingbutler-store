@@ -3,6 +3,7 @@
 import { useId, type ReactNode } from "react";
 import {
   cartLineName,
+  quotedPartLabel,
   shippingChargeText,
   type Address,
   type CurrencyCode,
@@ -222,7 +223,7 @@ function OrderSummary({
       <ul className="bb-summary__lines">
         {lines.map((line, i) => {
           const q = quoted.lines[i];
-          const amount = q?.amountCents;
+          const amount = quoted.amounts[i];
           const placed =
             c.failure &&
             (c.failure.kind === "invalid" ||
@@ -232,6 +233,8 @@ function OrderSummary({
               ? c.failure
               : null;
           const flagged = placed != null;
+          // An add-on charged apart on some of the items: what each part is.
+          const parts = quoted.parts[i] ?? [];
           // An add-on is charged for its listing's items, as the quote says.
           const count =
             line.kind === "addon" || q?.kind === "addon"
@@ -245,7 +248,7 @@ function OrderSummary({
             >
               <span className="bb-summary__name">
                 {cartLineName(line)}
-                {count != null ? ` × ${count}` : ""}
+                {count != null && parts.length === 0 ? ` × ${count}` : ""}
               </span>
               <span className="bb-summary__amount">
                 {amount != null ? (
@@ -253,6 +256,14 @@ function OrderSummary({
                 ) : (
                   "—"
                 )}
+                {parts.map((part, j) => (
+                  <span key={j} className="bb-cart__part bb-hint">
+                    <span>
+                      {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
+                    </span>
+                    <Money cents={part.amountCents} currency={currency} />
+                  </span>
+                ))}
               </span>
               {flagged && (
                 <span className="bb-error" role="alert">
@@ -523,6 +534,12 @@ function CheckoutTotals({
   let state = "pending";
   if (c.sizesMissing)
     body = <p className="bb-hint">Enter every size to see the total.</p>;
+  else if (c.choicesMissing || c.answersMissing)
+    body = (
+      <p className="bb-hint">
+        Fill in the missing details in your cart to see the total.
+      </p>
+    );
   else if (!c.deliveryReady || methodGone || addressNeeded)
     body = (
       <p className="bb-hint">

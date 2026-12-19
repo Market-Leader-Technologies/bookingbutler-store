@@ -1,4 +1,10 @@
-import { CUSTOM_FIELD_TYPES, type FieldChoice, type FormField } from "./types";
+import {
+  CUSTOM_FIELD_TYPES,
+  type FieldChoice,
+  type FormField,
+  type LineSize,
+  type Upload,
+} from "./types";
 
 /*
  * A line's answers to its form (`options[].fields`), as the shopper types
@@ -38,7 +44,21 @@ export const UPLOAD_ACCEPT =
 export interface Choice {
   key: string;
   label: string;
+  /** A colour's swatch, when it is a CSS hex colour. */
+  colorHex?: string;
+  /** What the trade calls it: "PMS 186 C". */
+  code?: string;
+  /** The largest something made at or in this choice may be. */
+  maxSize?: LineSize;
+  /** The size an input starts at; a side it leaves out is the page's. */
+  defaultSize?: LineSize;
 }
+
+/** A colour safe to put in a style: "#1B2A41", and nothing else. */
+export const swatchColor = (hex: unknown): string | undefined =>
+  typeof hex === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex.trim())
+    ? hex.trim()
+    : undefined;
 
 /** The field's choices, in order; a row without a key is dropped. */
 export function fieldChoices(
@@ -46,9 +66,36 @@ export function fieldChoices(
 ): Choice[] {
   return (field?.choices ?? []).flatMap((choice) =>
     choice && typeof choice === "object" && choice.key
-      ? [{ key: choice.key, label: choice.label ?? choice.key }]
+      ? [
+          {
+            key: choice.key,
+            label: choice.label ?? choice.key,
+            ...(swatchColor(choice.colorHex)
+              ? { colorHex: swatchColor(choice.colorHex)! }
+              : {}),
+            ...(choice.code ? { code: choice.code } : {}),
+            ...(choice.maxSize ? { maxSize: choice.maxSize } : {}),
+            ...(choice.defaultSize ? { defaultSize: choice.defaultSize } : {}),
+          },
+        ]
       : []
   );
+}
+
+export const isSelectField = (field: Pick<FormField, "type">) =>
+  field.type === "single_select" || field.type === "multi_select";
+
+/** The choices a select field's answer picks, in the order picked. */
+export function pickedChoices(
+  field: FormField,
+  draft: FieldDraft | undefined
+): Choice[] {
+  if (!isSelectField(field) || draft === undefined || !draftFits(field, draft))
+    return [];
+  const choices = fieldChoices(field);
+  return (Array.isArray(draft) ? (draft as string[]) : [draft as string])
+    .map((v) => choices.find((c) => c.key === choiceKeyFor(choices, v)))
+    .filter((c): c is Choice => c != null);
 }
 
 /** The key a value stands for: a key, or a label, matched to its key. */
@@ -93,8 +140,14 @@ const isBlank = (draft: FieldDraft | undefined): boolean =>
   (typeof draft === "string" && draft.trim() === "") ||
   (Array.isArray(draft) && draft.length === 0);
 
-const uploadExpired = (upload: CartUpload, now: number) =>
-  upload.expiresAt != null && Date.parse(upload.expiresAt) <= now;
+/**
+ * The clock is read only when an upload has an expiry to compare, never by a
+ * default argument: pages call these while rendering, and Next.js refuses to
+ * prerender a component that reads it.
+ */
+const uploadExpired = (upload: CartUpload, now?: number) =>
+  upload.expiresAt != null &&
+  Date.parse(upload.expiresAt) <= (now ?? Date.now());
 
 /**
  * How many decimals a money field's minor units are worth
@@ -140,7 +193,7 @@ export function moneyToMinorUnits(
 export function answerValue(
   field: FormField,
   draft: FieldDraft | undefined,
-  now = Date.now()
+  now?: number
 ): { value?: unknown; error?: string } {
   if (draft !== undefined && !draftFits(field, draft)) draft = undefined;
   if (isBlank(draft)) {
@@ -199,7 +252,7 @@ export function answerValue(
 export function validateAnswers(
   fields: FormField[],
   drafts: FieldDrafts,
-  now = Date.now()
+  now?: number
 ): FieldErrors {
   const errors: FieldErrors = {};
   for (const field of fields) {
@@ -230,6 +283,72 @@ export function answersForCheckout(
     if (value !== undefined) out[field.fieldKey] = value;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const asUpload = (u: Upload): CartUpload => ({
+  uploadToken: u.uploadToken!,
+  fileName: u.fileName || "File",
+  ...(u.expiresAt ? { expiresAt: u.expiresAt } : {}),
+});
+
+/** Minor units back to what a money box holds: 1250 → "12.50". */
+function minorUnitsToText(minor: number, decimals: number): string {
+  const digits = String(Math.abs(minor)).padStart(decimals + 1, "0");
+  const at = digits.length - decimals;
+  return `${minor < 0 ? "-" : ""}${digits.slice(0, at)}${decimals > 0 ? `.${digits.slice(at)}` : ""}`;
+}
+
+/**
+ * The reverse of `answersForCheckout`: a line's saved `fields` as the form
+ * holds them. A file's token is named by `uploads`; one that isn't there can
+ * no longer be used, and its field is in `expired`.
+ */
+export function draftsFromFields(
+  form: FormField[],
+  fields: Record<string, unknown> | undefined,
+  uploads: Upload[] = []
+): { answers: FieldDrafts; expired: string[] } {
+  const answers: FieldDrafts = {};
+  const expired: string[] = [];
+  for (const field of form) {
+    const key = field.fieldKey;
+    const value = key ? fields?.[key] : undefined;
+    if (!key || value === undefined || value === null) continue;
+    let draft: unknown = value;
+    if (isFileField(field)) {
+      const tokens = Array.isArray(value) ? value : [value];
+      const found = tokens.flatMap((t) => {
+        const u = uploads.find((x) => x.uploadToken && x.uploadToken === t);
+        return u ? [asUpload(u)] : [];
+      });
+      if (found.length < tokens.length) expired.push(key);
+      if (found.length === 0) continue;
+      draft = field.type === "files" ? found : found[0];
+    } else if (typeof value === "number")
+      draft =
+        field.type === "money"
+          ? minorUnitsToText(value, moneyDecimals(field))
+          : String(value);
+    if (draftFits(field, draft)) answers[key] = draft as FieldDraft;
+  }
+  return { answers, expired };
+}
+
+/**
+ * The files several sets of answers hold, each once. One upload may answer
+ * several lines of a checkout (a logo on the front and the back), so a page
+ * can offer them again instead of asking for the same file twice.
+ */
+export function uploadsIn(
+  answers: (FieldDrafts | undefined)[],
+  now?: number
+): CartUpload[] {
+  const out = new Map<string, CartUpload>();
+  for (const drafts of answers)
+    for (const draft of Object.values(drafts ?? {}))
+      for (const u of Array.isArray(draft) ? draft : [draft])
+        if (isUpload(u) && !uploadExpired(u, now)) out.set(u.uploadToken, u);
+  return [...out.values()];
 }
 
 /**

@@ -45,6 +45,8 @@ export {
   type ListingSelection,
   type AddResult,
   type AddonChoice,
+  type AddonEntry,
+  type AddonGroup,
 } from "./useListingSelection";
 export {
   useCheckout,
@@ -74,7 +76,10 @@ export {
   RateTable,
   SizeInput,
   LineFieldsForm,
+  RateChoicePicker,
+  Swatch,
   QuantityStepper,
   type SizeInputProps,
   type LineFieldsFormProps,
+  type RateChoicePickerProps,
 } from "./components/primitives";

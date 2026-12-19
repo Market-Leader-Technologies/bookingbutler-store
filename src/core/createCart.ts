@@ -14,6 +14,8 @@ import {
 import type { StoreClient } from "./client";
 import { CART_ORDERED, HTTP, isStoreApiError } from "./errors";
 import type { FieldDrafts } from "./fieldAnswers";
+import { completeLine } from "./listing";
+import type { RateChoices } from "./rateChoices";
 import type { CurrencyCode, LineSize } from "./types";
 
 /** The slice of `Storage` a cart needs; `localStorage` fits. */
@@ -49,8 +51,12 @@ export interface CreateCartOptions {
    * back on `reload()`, and emptied by the server once an order made from it
    * is placed. Without it, or without storage to keep the cart's token in,
    * the cart lives in the browser alone.
+   *
+   * With `getListing` too, a line that came without its listing's say about
+   * it (`incomplete`) is filled in from the listing.
    */
-  client?: Pick<StoreClient, "createCart" | "getCart" | "saveCart">;
+  client?: Pick<StoreClient, "createCart" | "getCart" | "saveCart"> &
+    Partial<Pick<StoreClient, "getListing">>;
   /** The pause after a change before it is saved. */
   saveDebounceMs?: number;
   /** The wait before saving again after a 429. */
@@ -73,6 +79,8 @@ export interface CartStore {
   /** A new size for a line by size; `undefined` while it is half typed. */
   setSize(index: number, size: LineSize | undefined): CartResult;
   setAnswers(index: number, answers: FieldDrafts): CartResult;
+  /** What the line's price asks, chosen again (`rateChoicesFor`). */
+  setRateChoices(index: number, rateChoices: RateChoices): CartResult;
   remove(index: number): CartResult;
   /** The shopper emptied the cart (the stored cart is saved empty). */
   clear(): CartResult;
@@ -118,7 +126,7 @@ const statusOf = (err: unknown) => (isStoreApiError(err) ? err.status : -1);
  * given a `client`, on the server as a stored cart.
  *
  * Every change goes through `applyCartAction`, so the cart can never break a
- * rule checkout enforces (one currency, ≤50 lines, 1–999 of each); a refused
+ * rule checkout enforces (one currency, ≤100 lines, 1–999 of each); a refused
  * change returns `{ ok: false, refusal }` and leaves the cart as it was.
  * `getSnapshot`/`subscribe` fit React's `useSyncExternalStore` directly.
  *
@@ -314,6 +322,7 @@ export function createCart(options: CreateCartOptions): CartStore {
           cart = next;
           write();
           emit();
+          describe();
         },
         (err: unknown) => {
           if (cartToken === token && statusOf(err) === HTTP.NOT_FOUND) lost();
@@ -324,6 +333,36 @@ export function createCart(options: CreateCartOptions): CartStore {
         loading = null;
       });
     return loading;
+  };
+
+  /** Listings read for incomplete lines, so one that can't help isn't read again. */
+  const described = new Set<string>();
+
+  /** Fill in the lines that came without what their listing says about them. */
+  const describe = () => {
+    if (!client?.getListing) return;
+    const ids = new Set(
+      cart.lines.filter((l) => l.incomplete).map((l) => l.listingId)
+    );
+    for (const id of ids) {
+      if (described.has(id)) continue;
+      described.add(id);
+      client.getListing(id).then(
+        (listing) => {
+          const lines = cart.lines.map((l) =>
+            l.incomplete ? completeLine(l, listing) : l
+          );
+          if (lines.every((l, i) => l === cart.lines[i])) return;
+          cart = sanitizeCart({ lines });
+          revision += 1;
+          write();
+          emit();
+          scheduleSave();
+        },
+        // Not shown any more, or offline: the line stays as it is.
+        () => {}
+      );
+    }
   };
 
   const attachStorageEvents = () => {
@@ -370,6 +409,7 @@ export function createCart(options: CreateCartOptions): CartStore {
       if (!fetchedOnce && loaded) {
         fetchedOnce = true;
         void fetchStored();
+        describe();
       }
       return () => {
         listeners.delete(listener);
@@ -387,6 +427,8 @@ export function createCart(options: CreateCartOptions): CartStore {
     setSize: (index, size) => dispatch({ type: "setSize", index, size }),
     setAnswers: (index, answers) =>
       dispatch({ type: "setAnswers", index, answers }),
+    setRateChoices: (index, rateChoices) =>
+      dispatch({ type: "setRateChoices", index, rateChoices }),
     remove: (index) => dispatch({ type: "remove", index }),
     clear: () => dispatch({ type: "clear" }),
     itemCount: () => {
@@ -411,6 +453,7 @@ export function createCart(options: CreateCartOptions): CartStore {
         }
       } else ensureLoaded();
       fetchedOnce = true;
+      if (loaded) describe();
       return fetchStored();
     },
     token: () => {

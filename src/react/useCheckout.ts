@@ -10,6 +10,7 @@ import {
   EMAIL_SHAPE,
   EMPTY_ADDRESS,
   isDelivered,
+  lineNeedsChoice,
   lineNeedsSize,
   redirectToCheckout,
   validateAnswers,
@@ -69,6 +70,10 @@ export interface UseCheckoutResult {
   /** The checkout step's quote: shipping, tax, total, due today. */
   taxed: CartQuoteResult;
   sizesMissing: boolean;
+  /** A line's price asks something not chosen yet ("Ink colours"). */
+  choicesMissing: boolean;
+  /** A line's question that can change its price has no answer: no total yet. */
+  answersMissing: boolean;
   /** What to say beside a field, after a submit or a refusal. */
   fieldError(field: CheckoutField): string | undefined;
   /** Hand to a field's `ref`, so a refusal can focus it. */
@@ -94,12 +99,14 @@ export interface UseCheckoutResult {
  * The checkout form's state and rules, for `<Checkout>` or a page of your
  * own. The figures are the server's: the taxed quote is asked only once
  * delivery is chosen (and addressed), and `includeTax` is never sent before.
- * Submitting sends `{listingId, priceId, quantity, size?, rateColumn?,
+ * Submitting sends `{listingId, priceId, quantity, size?, rateChoices?,
  * fields?}` lines, never amounts, with the stored cart's `cartToken`, then
  * redirects to the returned `checkoutUrl`. The cart is not cleared: a
  * shopper back from the pay page without paying finds it as it was. Sent
- * again unchanged in the same visit, it goes back to the same pay page
- * rather than making a second order.
+ * again, it makes a new checkout: with a `cartToken` the server closes the
+ * cart's earlier ones first, so only the newest can be paid. Without a token
+ * it can't, so there an unchanged cart goes back to the same pay page rather
+ * than risk being paid for twice.
  */
 export function useCheckout({
   onCheckout,
@@ -120,7 +127,10 @@ export function useCheckout({
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const refs = useRef<Partial<Record<CheckoutField, HTMLElement>>>({});
-  /** The last order made in this visit, and the request it was made from. */
+  /**
+   * The last order made in this visit without a stored cart, and the request
+   * it was made from.
+   */
   const lastOrder = useRef<{ key: string; order: Order } | null>(null);
   const { lines } = cart;
   const failure = feedback.failure;
@@ -159,12 +169,28 @@ export function useCheckout({
   // pause. A pickup sends no address, so its quote need not wait.
   const shippingSettled =
     shipping.configured === false || !delivered || shipping.current;
+  // A taxed quote is refused while a required question that can change the
+  // price or the size has no answer (`rateChoice`, `attribute`).
+  const answersMissing = lines.some(
+    (l) =>
+      Object.keys(
+        validateAnswers(
+          (l.form ?? []).filter((f) => f.rateChoice || f.attribute),
+          l.answers ?? {}
+        )
+      ).length > 0
+  );
   const taxed = useCheckoutQuote({
     ...(deliveryChoice ? { shipping: deliveryChoice } : {}),
     enabled:
-      deliveryReady && shippingSettled && !shippingFailed && lines.length > 0,
+      deliveryReady &&
+      shippingSettled &&
+      !shippingFailed &&
+      !answersMissing &&
+      lines.length > 0,
   });
   const sizesMissing = lines.some(lineNeedsSize);
+  const choicesMissing = lines.some(lineNeedsChoice);
   useRequiredAddonRepair(goods.failure ?? failure);
   const nameMissing = contact.name.trim() === "";
   const emailInvalid = !EMAIL_SHAPE.test(contact.email.trim());
@@ -265,11 +291,17 @@ export function useCheckout({
         kind: "other",
         message: "Some items need their details filled in before checkout.",
       });
+    else if (choicesMissing)
+      setFailure({
+        kind: "other",
+        message: "Some items need a choice made in the cart before checkout.",
+      });
     const shippingMissing = configured && !chosen;
     const addressMissing = configured && delivered && incomplete;
     if (
       answersBad ||
       sizesMissing ||
+      choicesMissing ||
       nameMissing ||
       emailInvalid ||
       lines.length === 0 ||
@@ -293,18 +325,18 @@ export function useCheckout({
       // The stored cart has its token (and the latest lines) before the
       // order is tied to it.
       await cart.store.flush().catch(() => {});
+      const cartToken = cart.store.token();
       const body = checkoutRequest(
         cart.store.getSnapshot(),
         contact,
         deliveryChoice,
-        {
-          cartToken: cart.store.token(),
-        }
+        { cartToken }
       );
       const key = JSON.stringify(body);
       const last = lastOrder.current;
-      if (last?.key === key && last.order.checkoutUrl) {
-        // Unchanged since the order this visit made: pay that one.
+      if (!cartToken && last?.key === key && last.order.checkoutUrl) {
+        // No token for the server to close the first checkout by: pay that
+        // one. With a token its page may be dead (replaced in another tab).
         go(last.order.checkoutUrl, last.order);
         return last.order;
       }
@@ -317,7 +349,7 @@ export function useCheckout({
         });
         return order;
       }
-      lastOrder.current = { key, order };
+      lastOrder.current = cartToken ? null : { key, order };
       go(url, order);
       return order;
     } catch (err) {
@@ -354,6 +386,8 @@ export function useCheckout({
     goods,
     taxed,
     sizesMissing,
+    choicesMissing,
+    answersMissing,
     fieldError,
     fieldRef: (field) => (el) => {
       if (el) refs.current[field] = el;

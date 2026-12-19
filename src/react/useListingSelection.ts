@@ -1,33 +1,38 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  addonColumns,
   addonLine,
   addonPrice,
+  askedChoices,
   buyablePrice,
-  hasRateColumns,
-  listingAddons,
-  minQuantityText,
-  setupFeeText,
   carryDrafts,
-  defaultUnitForBasis,
+  defaultRateChoices,
   depositRefundText,
-  emptySizeDraft,
   isBuyablePrice,
-  isBySize,
   lineFromListing,
+  lineNeedsChoice,
+  lineNeedsSize,
+  listingAddons,
   listingImages,
   MAX_LINE_QUANTITY,
-  optionValues,
+  minItemMeasureText,
+  minQuantityText,
+  missingRateChoices,
+  optionPickers,
   paymentTermsText,
   pickOption,
+  pricedForm,
+  rateChoicesFor,
   refusalMessage,
-  sizeFromDraft,
-  unitsForBasis,
+  setupFeeText,
+  sizeNeeded,
+  sizeQuestion,
+  uploadsIn,
   validateAnswers,
   type CartLine,
   type CartResult,
+  type CartUpload,
   type FieldDrafts,
   type FieldErrors,
   type FormField,
@@ -36,14 +41,46 @@ import {
   type ListingAddon,
   type ListingFile,
   type ListingOption,
+  type ListingOptionDetail,
+  type OptionPicker,
   type Price,
   type PricingBasis,
-  type PricingColumns,
   type PricingRate,
+  type RateChoice,
+  type RateChoices,
+  type SizedPrice,
   type SizeDraft,
+  type SizeQuestion,
 } from "@bookingbutler/store";
 import { useCart } from "./useCart";
 import { useLocale } from "./useCart";
+
+/**
+ * One taking of an add-on: a print at one place, with its own answers. An
+ * add-on that asks something can be taken more than once (front and back).
+ */
+export interface AddonEntry {
+  key: string;
+  /** The pickers its price needs (`rateChoicesFor`). */
+  asks: RateChoice[];
+  /** What is chosen for each; blank while "Other" is being typed. */
+  rateChoices: RateChoices;
+  setRateChoice(name: string, value: string): void;
+  /** Its own form: the artwork, the place, the inks. */
+  form: FormField[];
+  answers: FieldDrafts;
+  setAnswers(answers: FieldDrafts): void;
+  answerErrors: FieldErrors;
+  /** Whether it takes a size, and how it reads so far. */
+  size: SizeQuestion;
+  setSizeDraft(draft: SizeDraft): void;
+  sizeError: string | null;
+  uploading: boolean;
+  setUploading(busy: boolean): void;
+  /** The line it goes in the cart as; undefined while a choice is missing. */
+  line: CartLine | undefined;
+  remove(): void;
+}
 
 /** An add-on offered with the listing, as the shopper has it now. */
 export interface AddonChoice {
@@ -52,13 +89,32 @@ export interface AddonChoice {
   addon: ListingAddon;
   /** The price it is bought at. */
   price: Price;
-  /** Taken: always for a `required` add-on, which can't be left off. */
+  /** Taken with what is being added (`entries` has one). */
   chosen: boolean;
   required: boolean;
-  /** The columns to pick from ("Ink colours": 1, 2…), for a price in columns. */
-  columns: PricingColumns | undefined;
-  /** The column picked (the first, until another is). */
-  column: string | undefined;
+  /** Can't be left off: required, and the cart has none for this listing yet. */
+  locked: boolean;
+  /** The group of which the cart needs at least one ("Print method"). */
+  group: string | undefined;
+  /** Each time it is taken with what is being added. */
+  entries: AddonEntry[];
+  /**
+   * Its lines already in the cart. An add-on goes on every one of the
+   * listing's items, so these go on what is being added too.
+   */
+  inCart: CartLine[];
+  /** It asks something, so taking it again is another place, not the same line. */
+  repeatable: boolean;
+  /** Take it once more. */
+  addAnother(): void;
+}
+
+/** Add-ons of which the cart must have at least one. */
+export interface AddonGroup {
+  name: string;
+  addons: AddonChoice[];
+  /** None is taken yet, so this can't be added. */
+  missing: boolean;
 }
 
 export type AddResult =
@@ -68,8 +124,12 @@ export type AddResult =
 export interface ListingSelection {
   listing: Listing | undefined;
   optionNames: string[];
-  /** Each option name's values, in first-seen order. */
+  /** Each option name's values, in the order to draw them. */
   values: Record<string, string[]>;
+  /** What the options are picked by, as the listing says (`optionDetails`). */
+  optionDetails: ListingOptionDetail[];
+  /** The same, ready to draw: buttons or swatches, each value's colour. */
+  pickers: OptionPicker[];
   selection: Record<string, string>;
   selected: ListingOption | undefined;
   /** Options with the same choices told apart by price (one product, two prices). */
@@ -85,26 +145,30 @@ export interface ListingSelection {
   /** The one-time price checkout can buy; undefined for subscription-only. */
   forSale: Price | undefined;
   subscriptionOnly: boolean;
+  /** The chosen option's own rate: another option's can differ. */
   rate: PricingRate | undefined;
-  /**
-   * The columns of a price in columns, when no listing option picks them:
-   * draw a picker titled `columns.by`. Undefined otherwise.
-   */
-  columns: PricingColumns | undefined;
-  /** The column the line is priced in (`rateColumn`), picked or from the option. */
-  column: string | undefined;
-  setColumn(value: string): void;
-  /** "Minimum 12": for the listing's items together, not one size. */
+  /** The pickers the price needs, beside the listing's options. */
+  asks: RateChoice[];
+  rateChoices: RateChoices;
+  setRateChoice(name: string, value: string): void;
+  /** "Minimum 12 pieces": for the listing's items together, not one size. */
   minQuantityText: string | undefined;
+  /** "Charged as at least 4 sq in": said by the size, and no reason to refuse one. */
+  minItemMeasureText: string | undefined;
   /** "+ $25.00 setup": a fee the quote adds once. */
   setupText: string | undefined;
   /** The listing's add-ons, each as the shopper has it now. */
   addons: AddonChoice[];
-  /** Take or leave an add-on (a required one stays taken). */
+  /** The add-ons of which at least one must be taken, by group (also in `addons`). */
+  addonGroups: AddonGroup[];
+  /** Take or leave an add-on (a `locked` one stays taken). */
   setAddonChosen(key: string, chosen: boolean): void;
-  setAddonColumn(key: string, value: string): void;
+  /** The price needs a size (`sizeNeeded(price)`). */
   bySize: boolean;
+  /** What that size measures; undefined when the price needs none. */
   basis: PricingBasis | undefined;
+  /** Whether the item takes a size (its price needs one, or room to fit in). */
+  sizeQuestion: SizeQuestion;
   /** The size as typed (half-typed "4." kept). */
   sizeDraft: SizeDraft;
   setSizeDraft(draft: SizeDraft): void;
@@ -122,17 +186,72 @@ export interface ListingSelection {
   answerErrors: FieldErrors;
   uploading: boolean;
   setUploading(busy: boolean): void;
+  /**
+   * Files already sent for this order (here or in the cart). One may answer
+   * several lines, so offer them before asking for the same file again.
+   */
+  uploads: CartUpload[];
   /** "Pay a $50.00 deposit per item today…" as the listing words it. */
   termsText: string | undefined;
   refundText: string | undefined;
+  /** What `add()` puts in the cart: the item, then its add-ons. */
+  lines: CartLine[];
+  /** What is still needed before there is a price ("Enter the size to see the price."). */
+  priceHint: string | undefined;
   canAdd: boolean;
-  /** Checks the size and answers, then adds the line to the cart. */
+  /** Checks the size, choices and answers, then adds the lines to the cart. */
   add(): AddResult;
   /** The last add's outcome, until something changes. */
   added: AddResult | null;
   /** A key that changes with the chosen option, for an upload to tell forms apart. */
   formKey: string;
 }
+
+interface EntryState {
+  id: number;
+  choices: RateChoices;
+  answers: FieldDrafts;
+  errors: FieldErrors;
+  size?: SizeDraft;
+  sizeError: string | null;
+  uploading: boolean;
+}
+
+const freshEntry = (id: number): EntryState => ({
+  id,
+  choices: {},
+  answers: {},
+  errors: {},
+  sizeError: null,
+  uploading: false,
+});
+
+/** What was chosen, where the price still offers it; its first combination elsewhere. */
+function currentChoices(
+  asks: RateChoice[],
+  picked: RateChoices,
+  defaults: RateChoices
+): RateChoices {
+  const out: RateChoices = {};
+  for (const { name, values, other } of asks) {
+    const mine = picked[name];
+    const value =
+      mine !== undefined && (mine === "" || other || values.includes(mine))
+        ? mine
+        : defaults[name];
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
+
+/** What a price says about a size, for `sizeQuestion`. */
+const sizedPrice = (p: Price | undefined): SizedPrice => ({
+  ...(p?.rate ? { rate: p.rate } : {}),
+  ...(p?.sizeBasis ? { sizeBasis: p.sizeBasis } : {}),
+  ...(p?.sizeUnit ? { sizeUnit: p.sizeUnit } : {}),
+});
+
+const NEEDS_FIXING = "Some details need fixing before this goes in the cart.";
 
 /**
  * Everything a listing page needs to choose an option, a size, a quantity
@@ -151,15 +270,15 @@ export function useListingSelection(
   const [uploading, setUploading] = useState(false);
   const [quantityText, setQuantityTextState] = useState("1");
   const [sizeState, setSizeState] = useState<{
-    basis: PricingBasis;
+    basis: PricingBasis | undefined;
     draft: SizeDraft;
   } | null>(null);
   const [sizeError, setSizeError] = useState<string | null>(null);
   const [added, setAdded] = useState<AddResult | null>(null);
-  const [column, setColumnState] = useState<string | undefined>();
-  const [addonPicks, setAddonPicks] = useState<
-    Record<string, { chosen?: boolean; column?: string }>
-  >({});
+  const [itemChoices, setItemChoices] = useState<RateChoices>({});
+  /** By add-on key; a locked add-on with none yet stands at one fresh entry. */
+  const [entries, setEntries] = useState<Record<string, EntryState[]>>({});
+  const nextEntry = useRef(1);
 
   // A new listing starts over at its first option.
   const listingId = listing?.id;
@@ -173,16 +292,20 @@ export function useListingSelection(
     setSizeState(null);
     setSizeError(null);
     setAdded(null);
-    setColumnState(undefined);
-    setAddonPicks({});
+    setItemChoices({});
+    setEntries({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listingId]);
 
   const optionNames = useMemo(() => listing?.optionNames ?? [], [listing]);
   const options = useMemo(() => listing?.options ?? [], [listing]);
+  const pickers = useMemo(() => optionPickers(listing), [listing]);
   const values = useMemo(
-    () => optionValues(optionNames, options),
-    [optionNames, options]
+    () =>
+      Object.fromEntries(
+        pickers.map((p) => [p.name, p.values.map((v) => v.value)])
+      ),
+    [pickers]
   );
   const selected = options.length
     ? (options.find((o) => o.id && o.id === optionId) ??
@@ -193,8 +316,6 @@ export function useListingSelection(
         optionNames.every((n) => o.options?.[n] === selected.options?.[n])
       )
     : [];
-  const form =
-    (selected ? selected.fields : undefined) ?? listing?.fields ?? [];
   const terms = selected?.paymentTiming ? selected : (listing ?? {});
 
   const chooseOption = useCallback(
@@ -228,63 +349,214 @@ export function useListingSelection(
     Number.isInteger(quantity) &&
     quantity >= 1 &&
     quantity <= MAX_LINE_QUANTITY;
+  const form = pricedForm(
+    (selected ? selected.fields : undefined) ?? listing?.fields,
+    forSale
+  );
+
+  // Each option's price carries its own part of the rate, so what it asks
+  // and offers is read from the chosen option's.
+  const rate = forSale?.rate;
+  const asks = rateChoicesFor(forSale, form);
+  const rateChoices = currentChoices(
+    asks,
+    itemChoices,
+    defaultRateChoices(forSale, form)
+  );
+
   // A size is kept across options priced on the same basis; another basis
   // (or a unit the basis does not take) starts over.
-  const rate = forSale?.rate;
-  const bySize = isBySize(rate);
-  const basis = rate?.basis;
-  const rateUnit = rate?.unit ?? defaultUnitForBasis(basis) ?? "ft";
-  const sizeDraft: SizeDraft =
-    sizeState &&
-    rate &&
-    sizeState.basis === rate.basis &&
-    unitsForBasis(rate.basis).includes(sizeState.draft.unit)
-      ? sizeState.draft
-      : emptySizeDraft(rateUnit);
+  const basis = sizeNeeded(forSale)?.basis;
+  const itemSize = sizeQuestion({
+    ...sizedPrice(forSale),
+    ...(listing?.name ? { name: listing.name } : {}),
+    ...(selected?.maxSize ? { maxSize: selected.maxSize } : {}),
+    form,
+    answers,
+    ...(sizeState && sizeState.basis === basis
+      ? { draft: sizeState.draft }
+      : {}),
+    locale,
+  });
   const size =
-    bySize && rate ? sizeFromDraft(sizeDraft, rate.basis) : undefined;
+    itemSize.offered && itemSize.check.ok ? itemSize.check.size : undefined;
 
-  // A price in columns: a listing option of the same name picks the column
-  // ("Size": "2XL"); otherwise the shopper does, from the first.
-  const rateColumns = hasRateColumns(rate) ? rate!.columns! : undefined;
-  const optionPicks =
-    rateColumns != null &&
-    selected?.options?.[rateColumns.by] != null &&
-    rateColumns.values.some(
-      (v) => v.value === selected.options![rateColumns.by]
-    );
-  const itemColumn = rateColumns
-    ? optionPicks
-      ? selected!.options![rateColumns.by]
-      : rateColumns.values.some((v) => v.value === column)
-        ? column
-        : rateColumns.values[0]?.value
-    : undefined;
+  const line =
+    listing && forSale
+      ? lineFromListing({
+          listing,
+          ...(selected ? { option: selected } : {}),
+          price: forSale,
+          quantity: quantityValid ? quantity : 1,
+          ...(size ? { size } : {}),
+          rateChoices,
+          answers: carryDrafts(form, answers),
+        })
+      : undefined;
+
+  const changeEntries = (
+    key: string,
+    starting: EntryState[],
+    change: (list: EntryState[]) => EntryState[]
+  ) => {
+    setEntries((prev) => {
+      const list = prev[key]?.length ? prev[key] : starting;
+      const next = change(list);
+      return next === list ? prev : { ...prev, [key]: next };
+    });
+  };
 
   const addons: AddonChoice[] = listingAddons(listing).flatMap((addon, i) => {
     const p = addonPrice(addon, forSale?.currency ?? cart.currency);
-    if (!p) return [];
+    if (!p || !listing) return [];
     const key = addon.productId ?? String(i);
-    const pick = addonPicks[key] ?? {};
-    const columns = addonColumns(p);
+    const inCart = cart.lines.filter(
+      (l) =>
+        l.listingId === listing.id &&
+        (addon.prices ?? []).some((x) => x.id === l.priceId)
+    );
     const required = addon.required === true;
+    const locked = required && inCart.length === 0;
+    const starting = locked ? [freshEntry(0)] : [];
+    const stored = entries[key];
+    const states = locked && stored?.length === 0 ? starting : stored;
+    const addonForm = pricedForm(addon.fields, p);
+    const addonAsks = rateChoicesFor(p, addonForm);
+    const defaults = defaultRateChoices(p, addonForm);
+    const patch = (id: number, next: Partial<EntryState>) =>
+      changeEntries(key, starting, (list) =>
+        list.some(
+          (e) =>
+            e.id === id &&
+            (Object.keys(next) as (keyof EntryState)[]).some(
+              (k) => e[k] !== next[k]
+            )
+        )
+          ? list.map((e) => (e.id === id ? { ...e, ...next } : e))
+          : list
+      );
     return [
       {
         key,
         addon,
         price: p,
         required,
-        chosen: required || pick.chosen === true,
-        columns,
-        column: columns
-          ? columns.values.some((v) => v.value === pick.column)
-            ? pick.column
-            : columns.values[0]?.value
-          : undefined,
+        locked,
+        chosen: (states ?? starting).length > 0,
+        group: addon.requiredGroup || undefined,
+        inCart,
+        repeatable: addonForm.length > 0 || addonAsks.length > 0,
+        addAnother: () => {
+          const id = nextEntry.current++;
+          changeEntries(key, starting, (list) => [...list, freshEntry(id)]);
+          setAdded(null);
+        },
+        entries: (states ?? starting).map((e): AddonEntry => {
+          const choices = currentChoices(addonAsks, e.choices, defaults);
+          const question = sizeQuestion({
+            ...sizedPrice(p),
+            ...(addon.name ? { name: addon.name } : {}),
+            ...(addon.maxSize ? { maxSize: addon.maxSize } : {}),
+            form: addonForm,
+            answers: e.answers,
+            ...(e.size ? { draft: e.size } : {}),
+            locale,
+          });
+          const entrySize =
+            question.offered && question.check.ok
+              ? question.check.size
+              : undefined;
+          return {
+            key: `${key}-${e.id}`,
+            asks: addonAsks,
+            rateChoices: choices,
+            setRateChoice: (name, value) => {
+              patch(e.id, { choices: { ...e.choices, [name]: value } });
+              setAdded(null);
+            },
+            form: addonForm,
+            answers: e.answers,
+            setAnswers: (next) => {
+              patch(e.id, {
+                answers: next,
+                sizeError: null,
+                ...(Object.keys(e.errors).length
+                  ? { errors: validateAnswers(addonForm, next) }
+                  : {}),
+              });
+              setAdded(null);
+            },
+            answerErrors: e.errors,
+            size: question,
+            setSizeDraft: (draft) => {
+              patch(e.id, { size: draft, sizeError: null });
+              setAdded(null);
+            },
+            sizeError: e.sizeError,
+            uploading: e.uploading,
+            setUploading: (busy) => patch(e.id, { uploading: busy }),
+            line: addonLine({
+              listing,
+              addon,
+              rateChoices: choices,
+              answers: carryDrafts(addonForm, e.answers),
+              ...(entrySize ? { size: entrySize } : {}),
+              ...(forSale?.currency ? { currency: forSale.currency } : {}),
+            }),
+            remove: () => {
+              changeEntries(key, starting, (list) =>
+                list.filter((x) => x.id !== e.id)
+              );
+              setAdded(null);
+            },
+          };
+        }),
       },
     ];
   });
-  const chosenAddons = addons.filter((a) => a.chosen);
+
+  const addonGroups: AddonGroup[] = [];
+  for (const a of addons) {
+    if (!a.group) continue;
+    let group = addonGroups.find((g) => g.name === a.group);
+    if (!group)
+      addonGroups.push((group = { name: a.group, addons: [], missing: true }));
+    group.addons.push(a);
+    if (a.chosen || a.inCart.length > 0) group.missing = false;
+  }
+  const missingGroup = addonGroups.find((g) => g.missing);
+  const taken = addons.flatMap((a) => a.entries.map((entry) => ({ a, entry })));
+  const busy = uploading || taken.some(({ entry }) => entry.uploading);
+
+  /** The first thing a line's price asks that is still blank, to name it. */
+  const itemMissing = line ? missingRateChoices(line) : [];
+  const entryMissing = taken.flatMap(({ a, entry }) =>
+    missingRateChoices({
+      ...(a.price.ask ? { ask: a.price.ask } : {}),
+      rateChoices: askedChoices(a.price, entry.form, entry.rateChoices) ?? {},
+      form: entry.form,
+      answers: entry.answers,
+    }).map((name) => ({ name, addon: a.addon.name ?? "the add-on" }))
+  );
+  // What is in the cart already is priced with this, so it has to be whole.
+  const unfinished = addons
+    .flatMap((a) => a.inCart)
+    .find((l) => lineNeedsSize(l) || lineNeedsChoice(l));
+  const priceHint = !forSale
+    ? undefined
+    : itemSize.required && !size
+      ? "Enter the size to see the price."
+      : itemMissing.length > 0
+        ? `Choose ${itemMissing[0]} to see the price.`
+        : entryMissing.length > 0
+          ? `Choose ${entryMissing[0]!.name} for ${entryMissing[0]!.addon} to see the price.`
+          : taken.some(({ entry }) => entry.size.required && !entry.line?.size)
+            ? "Enter each add-on's size to see the price."
+            : missingGroup
+              ? `Choose at least one ${missingGroup.name} to see the price.`
+              : unfinished
+                ? `Finish ${unfinished.name} in your cart to see the price.`
+                : undefined;
 
   const add = (): AddResult => {
     const fail = (message: string): AddResult => {
@@ -292,44 +564,58 @@ export function useListingSelection(
       setAdded(r);
       return r;
     };
-    if (!listing || !forSale) return fail("This can't be bought online here.");
+    if (!listing || !forSale || !line)
+      return fail("This can't be bought online here.");
     if (!quantityValid)
       return fail(`Enter a quantity from 1 to ${MAX_LINE_QUANTITY}.`);
-    if (uploading) return fail("Wait for the upload to finish.");
+    if (busy) return fail("Wait for the upload to finish.");
+
+    // Everything wrong is said at once, each on its own input.
     const errors = validateAnswers(form, answers);
     setAnswerErrors(errors);
-    if (bySize && !size) {
-      setSizeError("Enter the size you need.");
-      return fail("Enter the size before this goes in the cart.");
+    const sizeMissing = itemSize.required && !size;
+    const itemSizeError = sizeMissing
+      ? "Enter the size you need."
+      : itemSize.offered && !itemSize.check.ok
+        ? itemSize.check.message
+        : null;
+    setSizeError(itemSizeError);
+    let entriesBad = false;
+    for (const a of addons) {
+      if (a.entries.length === 0) continue;
+      const found = a.entries.map((entry) => ({
+        errors: validateAnswers(entry.form, entry.answers),
+        sizeError:
+          entry.size.required && entry.size.check.ok && !entry.size.check.size
+            ? "Enter the size you need."
+            : entry.size.offered && !entry.size.check.ok
+              ? entry.size.check.message
+              : null,
+      }));
+      if (found.some((f) => Object.keys(f.errors).length > 0 || f.sizeError))
+        entriesBad = true;
+      changeEntries(a.key, a.locked ? [freshEntry(0)] : [], (list) =>
+        list.map((e, i) => ({ ...e, ...found[i] }))
+      );
     }
-    setSizeError(null);
-    if (Object.keys(errors).length > 0)
-      return fail("Some details need fixing before this goes in the cart.");
-    const line = lineFromListing({
-      listing,
-      ...(selected ? { option: selected } : {}),
-      price: forSale,
-      quantity,
-      ...(size ? { size } : {}),
-      ...(itemColumn ? { rateColumn: itemColumn } : {}),
-      answers: carryDrafts(form, answers),
-    });
-    if (!line) return fail("This can't be bought online here.");
+    if (sizeMissing)
+      return fail("Enter the size before this goes in the cart.");
+    if (itemSizeError || Object.keys(errors).length > 0 || entriesBad)
+      return fail(NEEDS_FIXING);
+    if (itemMissing.length > 0)
+      return fail(`Choose ${itemMissing[0]} before this goes in the cart.`);
+    if (entryMissing.length > 0)
+      return fail(
+        `Choose ${entryMissing[0]!.name} for ${entryMissing[0]!.addon}.`
+      );
+    if (missingGroup) return fail(`Choose at least one ${missingGroup.name}.`);
     const extras: CartLine[] = [];
-    for (const a of chosenAddons) {
-      const extra = addonLine({
-        listing,
-        addon: a.addon,
-        ...(a.column ? { rateColumn: a.column } : {}),
-        currency: line.currency,
-      });
-      if (!extra)
+    for (const { a, entry } of taken) {
+      if (!entry.line)
         return fail(
-          a.columns
-            ? `Choose ${a.columns.by} for ${a.addon.name ?? "the add-on"}.`
-            : `${a.addon.name ?? "An add-on"} can't be bought online here.`
+          `${a.addon.name ?? "An add-on"} can't be bought online here.`
         );
-      extras.push(extra);
+      extras.push(entry.line);
     }
     const result = extras.length
       ? cart.addMany([line, ...extras])
@@ -340,8 +626,10 @@ export function useListingSelection(
     setAdded(outcome);
     if (result.ok) {
       setQuantityTextState("1");
-      // The next one gets its own answers: two shirts, two logos.
+      // The next one gets its own answers: two shirts, two logos. Its
+      // add-ons are in the cart now, and go on every one of these.
       setAnswersState({});
+      setEntries({});
     }
     return outcome;
   };
@@ -350,6 +638,8 @@ export function useListingSelection(
     listing,
     optionNames,
     values,
+    optionDetails: listing?.optionDetails ?? [],
+    pickers,
     selection,
     selected,
     twins,
@@ -366,31 +656,33 @@ export function useListingSelection(
     forSale,
     subscriptionOnly,
     rate,
-    columns: rateColumns && !optionPicks ? rateColumns : undefined,
-    column: itemColumn,
-    setColumn: (value) => {
-      setColumnState(value);
+    asks,
+    rateChoices,
+    setRateChoice: (name, value) => {
+      setItemChoices((prev) => ({ ...prev, [name]: value }));
       setAdded(null);
     },
     minQuantityText: minQuantityText(rate),
+    minItemMeasureText: minItemMeasureText(rate, { locale }),
     setupText: setupFeeText(rate, forSale?.currency, { locale }),
     addons,
+    addonGroups,
     setAddonChosen: (key, chosen) => {
-      setAddonPicks((prev) => ({ ...prev, [key]: { ...prev[key], chosen } }));
-      setAdded(null);
-    },
-    setAddonColumn: (key, value) => {
-      setAddonPicks((prev) => ({
+      const a = addons.find((x) => x.key === key);
+      if (!a || a.chosen === chosen || (a.locked && !chosen)) return;
+      const id = nextEntry.current++;
+      setEntries((prev) => ({
         ...prev,
-        [key]: { ...prev[key], column: value },
+        [key]: chosen ? [freshEntry(id)] : [],
       }));
       setAdded(null);
     },
-    bySize,
+    bySize: itemSize.required,
     basis,
-    sizeDraft,
+    sizeQuestion: itemSize,
+    sizeDraft: itemSize.draft,
     setSizeDraft: (draft) => {
-      if (rate) setSizeState({ basis: rate.basis, draft });
+      setSizeState({ basis, draft });
       setSizeError(null);
       setAdded(null);
     },
@@ -412,11 +704,20 @@ export function useListingSelection(
         setAnswerErrors(validateAnswers(form, next));
     },
     answerErrors,
-    uploading,
+    uploading: busy,
     setUploading,
+    uploads: uploadsIn([
+      answers,
+      ...taken.map(({ entry }) => entry.answers),
+      ...cart.lines.map((l) => l.answers),
+    ]),
     termsText: paymentTermsText(terms, price?.currency, { locale }),
     refundText: depositRefundText(terms),
-    canAdd: Boolean(listing && forSale && quantityValid && !uploading),
+    lines: line
+      ? [line, ...taken.flatMap(({ entry }) => entry.line ?? [])]
+      : [],
+    priceHint,
+    canAdd: Boolean(listing && forSale && quantityValid && !busy),
     add,
     added,
     formKey: `${listing?.id ?? ""}:${selected?.id ?? ""}`,

@@ -1,12 +1,21 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  choiceExtraText,
   choiceKeyFor,
   fieldChoices,
   formatMoney,
   formatTier,
   isUpload,
+  LENGTH_UNITS,
   measureUnitLabel,
   moneyDecimals,
   rateHasAmounts,
@@ -15,16 +24,20 @@ import {
   unitsForBasis,
   UPLOAD_ACCEPT,
   type CartUpload,
+  type Choice,
   type CurrencyCode,
   type FieldDraft,
   type FieldDrafts,
   type FieldErrors,
   type FormField,
+  type Price,
   type PricingBasis,
   type PricingRate,
   type PricingUnit,
+  type RateChoice,
   type SizeDraft,
   type SizeDraftField,
+  type SizeSide,
   type UploadFile,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
@@ -115,7 +128,12 @@ export function RateTable({
 // ─── Size input ──────────────────────────────────────────────────────────────
 
 export interface SizeInputProps {
-  basis: PricingBasis;
+  /** What the price measures, for a price by size. */
+  basis?: PricingBasis | undefined;
+  /** Or the sides to ask for, for a size that only has to fit (`SizeQuestion.sides`). */
+  sides?: SizeSide[];
+  /** Said under the inputs: "Up to 12 × 15 in (Full front)". */
+  hint?: string | undefined;
   value: SizeDraft;
   onChange: (next: SizeDraft) => void;
   /** Prefix for the inputs' ids; one is made up when left out. */
@@ -130,10 +148,14 @@ export interface SizeInputProps {
  * The size beside a quantity, for a price by length, area, volume or weight.
  * Area and volume default to one amount ("How many sq ft?") with a toggle to
  * dimensions; a length is one input; a weight is only ever an amount. The
- * draft keeps what is typed, so a half-typed "4." survives.
+ * draft keeps what is typed, so a half-typed "4." survives. With `sides`, it
+ * asks for those instead: how large the artwork is, at a place with so much
+ * room.
  */
 export function SizeInput({
-  basis,
+  basis = "quantity",
+  sides = [],
+  hint,
   value,
   onChange,
   idPrefix,
@@ -144,12 +166,15 @@ export function SizeInput({
 }: SizeInputProps) {
   const auto = useId();
   const prefix = idPrefix ?? `bb-size-${auto.replace(/:/g, "")}`;
-  if (basis === "quantity") return null;
+  const bySides = basis === "quantity";
+  if (bySides && sides.length === 0) return null;
   const set = (patch: Partial<SizeDraft>) => onChange({ ...value, ...patch });
-  const units = unitsForBasis(basis);
+  const units = bySides ? LENGTH_UNITS : unitsForBasis(basis);
   const canDims = basis === "area" || basis === "volume";
   const dims = canDims && value.mode === "dims";
   const errorId = error ? `${prefix}-error` : undefined;
+  const hintId = hint ? `${prefix}-hint` : undefined;
+  const describedBy = [errorId, hintId].filter(Boolean).join(" ") || undefined;
 
   const field = (key: SizeDraftField, label: string) => (
     <div className="bb-field bb-size__field">
@@ -164,7 +189,7 @@ export function SizeInput({
         value={value[key]}
         disabled={disabled}
         aria-invalid={!!error || invalidField === key || undefined}
-        aria-describedby={errorId}
+        aria-describedby={describedBy}
         onChange={(e) => set({ [key]: e.target.value })}
       />
     </div>
@@ -178,12 +203,18 @@ export function SizeInput({
   return (
     <fieldset
       className={cx("bb-size", className)}
-      data-mode={dims ? "dims" : "amount"}
+      data-mode={bySides ? "sides" : dims ? "dims" : "amount"}
       data-invalid={error ? "" : undefined}
     >
       <legend className="bb-label">Size</legend>
       <div className="bb-size__row">
-        {basis === "length" ? (
+        {bySides ? (
+          sides.map((side) => (
+            <Fragment key={side}>
+              {field(side, side.charAt(0).toUpperCase() + side.slice(1))}
+            </Fragment>
+          ))
+        ) : basis === "length" ? (
           field("length", "Length")
         ) : dims ? (
           <>
@@ -207,7 +238,7 @@ export function SizeInput({
           >
             {units.map((u) => (
               <option key={u} value={u}>
-                {dims || basis === "length"
+                {bySides || dims || basis === "length"
                   ? u
                   : measureUnitLabel(basis, u) || u}
               </option>
@@ -225,12 +256,138 @@ export function SizeInput({
           {dims ? "Enter the amount instead" : "Enter dimensions instead"}
         </button>
       )}
+      {hint && (
+        <p id={hintId} className="bb-hint">
+          {hint}
+        </p>
+      )}
       {error && (
         <p id={errorId} className="bb-error">
           {error}
         </p>
       )}
     </fieldset>
+  );
+}
+
+// ─── What a price asks ───────────────────────────────────────────────────────
+
+export interface RateChoicePickerProps {
+  /** One of `rateChoicesFor(price)`. */
+  choice: RateChoice;
+  value: string | undefined;
+  /** Called with "" while "Other" is picked and nothing typed. */
+  onChange: (value: string) => void;
+  id: string;
+  error?: string | undefined;
+  className?: string;
+}
+
+/** The marker of the "Other" entry; a real value can't hold a NUL. */
+const OTHER = "\u0000other";
+
+/**
+ * A picker for something a price asks ("Ink colours"): its values, and
+ * "Other" with a text field when any other value is priced too.
+ */
+export function RateChoicePicker({
+  choice,
+  value = "",
+  onChange,
+  id,
+  error,
+  className,
+}: RateChoicePickerProps) {
+  const { name, values, other } = choice;
+  const listed = values.includes(value);
+  const [typing, setTyping] = useState(false);
+  const onlyText = values.length === 0;
+  const asText = onlyText || (other && !listed && (typing || value !== ""));
+  const errorId = error ? `${id}-error` : undefined;
+  return (
+    <div
+      className={cx("bb-field bb-rate-choice", className)}
+      data-invalid={error ? "" : undefined}
+    >
+      <label className="bb-label" htmlFor={id}>
+        {name}
+      </label>
+      {!onlyText && (
+        <select
+          id={id}
+          className="bb-input bb-select"
+          value={asText ? OTHER : value}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errorId}
+          onChange={(e) => {
+            const picked = e.target.value;
+            setTyping(picked === OTHER);
+            onChange(picked === OTHER ? "" : picked);
+          }}
+        >
+          {!asText && !listed && <option value={value}>Choose…</option>}
+          {values.map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+          {other && <option value={OTHER}>Other</option>}
+        </select>
+      )}
+      {asText && (
+        <input
+          id={onlyText ? id : `${id}-other`}
+          className="bb-input"
+          type="text"
+          aria-label={onlyText ? undefined : `Other: ${name}`}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errorId}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+      {error && (
+        <p id={errorId} className="bb-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ─── Swatches ────────────────────────────────────────────────────────────────
+
+/**
+ * A colour, or the picture of a value that has none. Decorative: the value's
+ * name is always the accessible name of what holds it.
+ */
+export function Swatch({
+  colorHex,
+  imageUrl,
+}: {
+  colorHex?: string | undefined;
+  imageUrl?: string | undefined;
+}) {
+  return (
+    <span
+      className="bb-swatch"
+      aria-hidden="true"
+      data-empty={colorHex || imageUrl ? undefined : ""}
+      style={colorHex ? { backgroundColor: colorHex } : undefined}
+    >
+      {!colorHex && imageUrl && <img src={imageUrl} alt="" />}
+    </span>
+  );
+}
+
+/** A form choice's words: "Cardinal", "PMS 186 C", "+$0.50". */
+function ChoiceText({ choice, extra }: { choice: Choice; extra?: string }) {
+  return (
+    <span>
+      {choice.label}
+      {choice.code && <span className="bb-hint"> {choice.code}</span>}
+      {extra && <span className="bb-hint"> {extra}</span>}
+    </span>
   );
 }
 
@@ -323,10 +480,18 @@ export interface LineFieldsFormProps {
   formKey: string;
   idPrefix?: string;
   className?: string;
+  /** The line's price, to show "+$0.50" on the choices that cost extra. */
+  price?: Pick<Price, "rate" | "currency"> | undefined;
+  /**
+   * Files already sent for this order: a file question offers them too, so
+   * one logo on two lines is uploaded once.
+   */
+  reusable?: CartUpload[];
 }
 
 /**
- * The form a line answers, one native input per field. A file field uploads
+ * The form a line answers, one native input per field (swatches for a
+ * question whose choices have colours). A file field uploads
  * the moment a file is picked and holds the token the upload returns, which
  * is what checkout sends.
  */
@@ -341,6 +506,8 @@ export function LineFieldsForm({
   formKey,
   idPrefix,
   className,
+  price,
+  reusable = [],
 }: LineFieldsFormProps) {
   const ctx = useStoreContext();
   const upload = givenUpload ?? ctx.upload;
@@ -442,7 +609,9 @@ export function LineFieldsForm({
             .join(" ") || undefined;
         const label = field.name || key;
         const isBool = field.type === "boolean";
-        const isGroup = field.type === "multi_select";
+        const isGroup =
+          field.type === "multi_select" ||
+          (field.type === "single_select" && hasSwatches(field));
         return (
           <div
             key={key}
@@ -465,6 +634,8 @@ export function LineFieldsForm({
               error={Boolean(error)}
               describedBy={describedBy}
               uploading={(uploading[key] ?? 0) > 0}
+              price={price}
+              reusable={reusable}
               onValue={(v) => set(key, v)}
               onFiles={(files) => void pickFiles(field, files)}
             />
@@ -496,6 +667,10 @@ function RequiredMark({ required }: { required?: boolean }): ReactNode {
   );
 }
 
+/** Told by the choices' colours, never by what the question is called. */
+const hasSwatches = (field: FormField) =>
+  fieldChoices(field).some((c) => c.colorHex);
+
 function FieldInput({
   field,
   id,
@@ -505,6 +680,8 @@ function FieldInput({
   error,
   describedBy,
   uploading,
+  price,
+  reusable,
   onValue,
   onFiles,
 }: {
@@ -516,9 +693,14 @@ function FieldInput({
   error: boolean;
   describedBy: string | undefined;
   uploading: boolean;
+  price: Pick<Price, "rate" | "currency"> | undefined;
+  reusable: CartUpload[];
   onValue: (value: FieldDraft | undefined) => void;
   onFiles: (files: File[]) => void;
 }) {
+  const locale = useLocale();
+  const extraFor = (choice: Choice) =>
+    choiceExtraText(price, field, choice.label, { locale });
   const text = typeof value === "string" ? value : "";
   const orNothing = (v: string) => (v === "" ? undefined : v);
   const common = {
@@ -606,17 +788,58 @@ function FieldInput({
       );
     case "single_select": {
       const choices = fieldChoices(field);
+      const current = text ? choiceKeyFor(choices, text) : "";
+      if (hasSwatches(field)) {
+        const radio = (key: string, words: ReactNode, swatch?: ReactNode) => (
+          <label key={key} className="bb-check" htmlFor={`${id}-${key}`}>
+            <input
+              id={`${id}-${key}`}
+              className="bb-radio"
+              type="radio"
+              name={id}
+              disabled={disabled}
+              checked={current === key}
+              onChange={() => onValue(orNothing(key))}
+            />
+            {swatch}
+            {words}
+          </label>
+        );
+        return (
+          <fieldset
+            className="bb-choices"
+            role="radiogroup"
+            data-swatches=""
+            aria-describedby={describedBy}
+            aria-invalid={error || undefined}
+            aria-required={field.required || undefined}
+          >
+            <legend className="bb-label">
+              {label}
+              <RequiredMark required={field.required} />
+            </legend>
+            {!field.required && radio("", <span>None</span>)}
+            {choices.map((c) =>
+              radio(
+                c.key,
+                <ChoiceText choice={c} extra={extraFor(c)} />,
+                <Swatch colorHex={c.colorHex} />
+              )
+            )}
+          </fieldset>
+        );
+      }
       return (
         <select
           {...common}
           className="bb-input bb-select"
-          value={text ? choiceKeyFor(choices, text) : ""}
+          value={current}
           onChange={(e) => onValue(orNothing(e.target.value))}
         >
           <option value="">{field.required ? "Choose…" : "None"}</option>
           {choices.map((c) => (
             <option key={c.key} value={c.key}>
-              {c.label}
+              {[c.label, c.code, extraFor(c)].filter(Boolean).join(" · ")}
             </option>
           ))}
         </select>
@@ -627,9 +850,11 @@ function FieldInput({
       const selected = Array.isArray(value)
         ? (value as string[]).map((v) => choiceKeyFor(choices, v))
         : [];
+      const swatches = hasSwatches(field);
       return (
         <fieldset
           className="bb-choices"
+          data-swatches={swatches ? "" : undefined}
           aria-describedby={describedBy}
           aria-invalid={error || undefined}
         >
@@ -655,7 +880,8 @@ function FieldInput({
                     onValue(next.length ? next : undefined);
                   }}
                 />
-                <span>{choice.label}</span>
+                {swatches && <Swatch colorHex={choice.colorHex} />}
+                <ChoiceText choice={choice} extra={extraFor(choice)} />
               </label>
             );
           })}
@@ -677,6 +903,12 @@ function FieldInput({
         onValue(multiple ? (rest.length ? rest : undefined) : undefined);
       };
       const canPick = multiple || uploads.length === 0;
+      const offered =
+        canPick && !uploading
+          ? reusable.filter(
+              (r) => !uploads.some((u) => u.uploadToken === r.uploadToken)
+            )
+          : [];
       return (
         <div
           className="bb-upload"
@@ -702,6 +934,17 @@ function FieldInput({
               ))}
             </ul>
           )}
+          {offered.map((u) => (
+            <button
+              key={u.uploadToken}
+              type="button"
+              className="bb-button bb-button--secondary bb-upload__reuse"
+              disabled={disabled}
+              onClick={() => onValue(multiple ? [...uploads, u] : u)}
+            >
+              Use {u.fileName}
+            </button>
+          ))}
           <label
             className="bb-button bb-button--secondary bb-upload__pick"
             data-disabled={disabled || uploading ? "" : undefined}

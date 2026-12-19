@@ -129,6 +129,17 @@ export interface paths {
                         "application/json": components["schemas"]["handlers.ConflictErrorResponse"];
                     };
                 };
+                /** @description The request body is larger than a cart can be */
+                413: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
                 /** @description Too Many Requests */
                 429: {
                     headers: {
@@ -419,7 +430,7 @@ export interface paths {
         put?: never;
         /**
          * Start a stored cart
-         * @description Unauthenticated. Starts a cart at a store and returns its token, which the page keeps (it is the only way back to the cart). The body is optional: lines start the cart with them. A stored cart is the shopper's draft, kept so that a page can ask the server whether it was ordered instead of guessing: send its token as cartToken at checkout, and when that order is placed the cart is emptied and its status becomes ordered. A checkout nobody pays for leaves the cart as it was, so a shopper who comes back from the pay page finds it. Lines are checked for shape only (at most 50, 1 to 999 of each, answers bounded); POST /public/stores/{storeId}/quote says what they come to and whether they can be bought. Nothing here prices anything. A cart nothing has changed for 30 days is deleted. 404 for a store that is not public; a temporary store past its closing time refuses with code STORE_CLOSED.
+         * @description Unauthenticated. Starts a cart at a store and returns its token, which the page keeps (it is the only way back to the cart). The body is optional: lines start the cart with them. A stored cart is the shopper's draft, kept so that a page can ask the server whether it was ordered instead of guessing: send its token as cartToken at checkout, and when that order is placed the cart is emptied and its status becomes ordered. A checkout nobody pays for leaves the cart as it was, so a shopper who comes back from the pay page finds it. Lines are checked for shape only (at most 100, 1 to 999 of each, answers bounded); POST /public/stores/{storeId}/quote says what they come to and whether they can be bought. Nothing here prices anything. A cart nothing has changed for 30 days is deleted. 404 for a store that is not public; a temporary store past its closing time refuses with code STORE_CLOSED.
          */
         post: {
             parameters: {
@@ -458,6 +469,17 @@ export interface paths {
                 };
                 /** @description Not Found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            [key: string]: string;
+                        };
+                    };
+                };
+                /** @description The request body is larger than a cart can be */
+                413: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -506,7 +528,7 @@ export interface paths {
         put?: never;
         /**
          * Check out a store cart
-         * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 50 lines of at most 999 each. When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe account); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED. Lines are priced together, as POST /public/stores/{storeId}/quote prices them: the lines of one listing count as one run for a price with quantity breaks, an add-on line (a price from the listing's addons) is charged for the listing's items in the cart, and the setup fees the prices charge once are added as lines of their own (kind setup). Refused with a code: BELOW_MINIMUM_QUANTITY when a listing's items come to fewer than a price's minimum, ADDON_REQUIRED when an add-on the listing requires is missing, PRICE_UNAVAILABLE when a price cannot be worked out. With cartToken the order is tied to a stored cart, which is emptied when the order is placed; 409 with code CART_ORDERED when an order was already placed from it.
+         * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 100 lines of at most 999 each (the lines the server adds count too: a setup fee, the rest of an add-on priced apart). When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe account); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED. Lines are priced together, as POST /public/stores/{storeId}/quote prices them: the lines of one listing count as one run for a price with quantity breaks, an add-on line (a price from the listing's addons) is charged for the listing's items in the cart, and the setup fees the prices charge once are added as lines of their own (kind setup). Refused with a code: BELOW_MINIMUM_QUANTITY when a listing's items come to fewer than a price's minimum, ADDON_REQUIRED when an add-on the listing requires is missing, or the cart has none of a group of which it requires one (addons[].requiredGroup), PRICE_UNAVAILABLE when a price cannot be worked out. With cartToken the order is tied to a stored cart, which is emptied when the order is placed; 409 with code CART_ORDERED when an order was already placed from it.
          */
         post: {
             parameters: {
@@ -554,7 +576,7 @@ export interface paths {
                         };
                     };
                 };
-                /** @description The cart was already ordered (code CART_ORDERED), or an upload was used by another order */
+                /** @description The cart was already ordered (code CART_ORDERED), another checkout of it was made at the same moment (code CHECKOUT_REPLACED), an earlier checkout of the cart is being paid, or an upload was used by another order */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -794,7 +816,7 @@ export interface paths {
         put?: never;
         /**
          * Price a cart
-         * @description Unauthenticated. What a checkout of this cart would charge, worked out by the checkout's own code, so a page shows these figures and adds nothing up itself: each line's amount (a price with a rate, by length, area, volume or weight, in tiers, with a minimum, is priced from the line's quantity and size, so call this as the shopper types a size), its payment timing and the part due now (a deposit, or 0 for a line invoiced later), the subtotal, and the due-now and balance split. With shippingMethodId (and shippingAddress for a delivered method), the shipping charge too; with includeTax, the tax and the total, as the checkout will charge them (complete true). Send includeTax at the checkout step only: with Stripe Tax each tax quote is a calculation on the shop's account. Refused as a checkout is: a price not for sale in its listing, a size missing for a price by size (400 keyed lines[i].size) or sent for a price that is not, a delivery method not offered for this cart or address (400, code DELIVERY_METHOD_UNAVAILABLE), and a closed store (400, code STORE_CLOSED). 503 when tax could not be worked out just now. Nothing is stored. The lines are priced together: those of one listing are a run, so a price with quantity breaks reads the listing's items in the cart (6 S and 6 2XL of a shirt are priced as 12), and an add-on line is charged for those items. A price in columns takes rateColumn (400 keyed lines[i].rateColumn otherwise). lines[i] answers the i-th line sent; after them come the setup fees the prices charge once (kind setup), which the checkout adds too. Refused as the checkout is, with the same codes: BELOW_MINIMUM_QUANTITY (keyed lines[i].quantity), ADDON_REQUIRED (keyed lines), PRICE_UNAVAILABLE (keyed lines[i].priceId), and an add-on with none of its listing's items in the cart.
+         * @description Unauthenticated. What a checkout of this cart would charge, worked out by the checkout's own code, so a page shows these figures and adds nothing up itself: each line's amount (a price with a rate, by length, area, volume or weight, in tiers, with a minimum, is priced from the line's quantity and size, so call this as the shopper types a size), its payment timing and the part due now (a deposit, or 0 for a line invoiced later), the subtotal, and the due-now and balance split. With shippingMethodId (and shippingAddress for a delivered method), the shipping charge too; with includeTax, the tax and the total, as the checkout will charge them (complete true). Send includeTax at the checkout step only: with Stripe Tax each tax quote is a calculation on the shop's account. Refused as a checkout is: a price not for sale in its listing, a size missing for a price by size (400 keyed lines[i].size) or sent for a price that is not, a delivery method not offered for this cart or address (400, code DELIVERY_METHOD_UNAVAILABLE), and a closed store (400, code STORE_CLOSED). 503 when tax could not be worked out just now. Nothing is stored. The lines are priced together: those of one listing are a run, so a price with quantity breaks reads the listing's items in the cart (6 S and 6 2XL of a shirt are priced as 12), and an add-on line is charged for those items. What a price asks besides the quantity (prices[].ask) is answered in rateChoices (400 keyed lines[i].rateChoices otherwise). lines[i] answers the i-th line sent; after them come lines nobody sent, which the checkout adds too: the rest of an add-on priced differently on some of the items (kind addon, the same priceId; lines[i] is then its first part, at that part's quantity), and the setup fees the prices charge once (kind setup), each with addedFor, the index of the line sent that it belongs to. Refused as the checkout is, with the same codes: BELOW_MINIMUM_QUANTITY (keyed lines[i].quantity), ADDON_REQUIRED (keyed lines), PRICE_UNAVAILABLE (keyed lines[i].priceId), and an add-on with none of its listing's items in the cart. With includeTax, a required question whose answer the price or the size is worked out from (a field with rateChoice or attribute) is needed too (400 keyed lines[i].fields.<key>), though rateChoices says the count; until then rateChoices alone is enough to be shown a price.
          */
         post: {
             parameters: {
@@ -1064,10 +1086,36 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        CatalogAttributeValue: {
+            /**
+             * @description Code is what the trade calls the value, when it has a name of its own:
+             *     an ink's "PMS 199 C".
+             */
+            code?: string;
+            /**
+             * @description ColorHex is the swatch a picker draws for the value ("#971B2F"), when
+             *     it is a colour.
+             */
+            colorHex?: string;
+            /**
+             * @description DefaultSize is the size a page starts at, when it is not as large as it
+             *     can be: 3.5 in wide on a left chest that has room for 5. Any of its
+             *     dimensions may be left out.
+             */
+            defaultSize?: components["schemas"]["LineSize"];
+            /**
+             * @description MaxSize is the largest something made at or in this value may be, by
+             *     its dimensions: 5 x 5 in of artwork on a left chest, 12 ft of a trim's
+             *     colour. A line whose form answers it may carry a size, which has to
+             *     fit, as it has to fit its product's own MaxSize.
+             */
+            maxSize?: components["schemas"]["LineSize"];
+            value?: string;
+        };
         /** @enum {string} */
-        "errors.ConflictErrorCode": "CART_ORDERED" | "CUSTOM_DOMAIN_IN_USE";
+        "errors.ConflictErrorCode": "CART_ORDERED" | "CHECKOUT_REPLACED" | "CUSTOM_DOMAIN_IN_USE";
         /** @enum {string} */
-        "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "SUB_ACCOUNT_CAPABILITIES_FROM_PLAN" | "NOTHING_TO_PAY" | "COPY_SOURCE_CONFIG_INVALID" | "JOB_NOT_READY_FOR_PRODUCTION" | "RECORD_LINK_EXPIRED" | "PRODUCT_IN_USE" | "BELOW_MINIMUM_QUANTITY" | "PRICE_UNAVAILABLE" | "ADDON_REQUIRED" | "PHOTO_MODEL_CANNOT_READ" | "PHOTO_NOT_AN_IMAGE" | "PHOTO_TOO_LARGE" | "PHOTO_NOT_PREPARED";
+        "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "SUB_ACCOUNT_CAPABILITIES_FROM_PLAN" | "NOTHING_TO_PAY" | "COPY_SOURCE_CONFIG_INVALID" | "JOB_NOT_READY_FOR_PRODUCTION" | "RECORD_LINK_EXPIRED" | "PRODUCT_IN_USE" | "BELOW_MINIMUM_QUANTITY" | "PRICE_UNAVAILABLE" | "ADDON_REQUIRED" | "LINE_NEEDS_SPLITTING" | "PHOTO_MODEL_CANNOT_READ" | "PHOTO_NOT_AN_IMAGE" | "PHOTO_TOO_LARGE" | "PHOTO_NOT_PREPARED";
         "handlers.ConflictErrorResponse": {
             code?: components["schemas"]["errors.ConflictErrorCode"];
             error?: string;
@@ -1075,12 +1123,16 @@ export interface components {
         "handlers.LinePricing": {
             basis?: components["schemas"]["pricing.Basis"];
             /**
-             * @description Column is the column the line was priced in when its rate has a
-             *     second dimension, and ColumnBy what that dimension is called: "2" of
-             *     "Ink colours". Both absent for a rate that is tiers alone.
+             * @description Choices is where the line is on each thing its price depends on, in
+             *     the rate's order: Color Navy, at the Darks' figures. Absent for a rate
+             *     that depends on the quantity alone.
              */
-            column?: string;
-            columnBy?: string;
+            choices?: components["schemas"]["handlers.PricingChoice"][];
+            /**
+             * @description Extras is what the line paid on top for some of its choices. Absent
+             *     when it had none.
+             */
+            extras?: components["schemas"]["handlers.PricingExtraCount"][];
             /** @description ItemMeasure is one item's measure; absent for a rate per item. */
             itemMeasure?: number;
             /**
@@ -1095,6 +1147,12 @@ export interface components {
             matrixName?: string;
             /** @description MinimumApplied says the amount is the rate's minimum. */
             minimumApplied?: boolean;
+            /**
+             * @description MinItemMeasureApplied says each item is smaller than the rate's
+             *     minItemMeasure and was charged as that: units is then the minimum
+             *     times the quantity, and units / quantity is what each was charged as.
+             */
+            minItemMeasureApplied?: boolean;
             /**
              * @description OnCost is present when the amount was worked out from a cost, and
              *     only for a caller with LIST_MATERIALS; the tier's marginBps or
@@ -1122,6 +1180,13 @@ export interface components {
             units?: number;
         };
         "handlers.LinePricingOnCost": {
+            /**
+             * @description Cell is what was put on the cost: margin or markup, with the figure in
+             *     tier.marginBps or tier.markupBps (absent when it is 0). A line priced
+             *     in cents has no onCost. Absent on a line written before it was
+             *     recorded.
+             */
+            cell?: components["schemas"]["pricing.CellKind"];
             costCents?: number;
             floorApplied?: boolean;
             unitCents?: number;
@@ -1179,29 +1244,114 @@ export interface components {
             taxBreakdown?: components["schemas"]["models.TaxComponent"][];
             taxCents?: number;
         };
+        "handlers.PricingAxis": {
+            /**
+             * @description Groups are values this rate prices as one ("Darks": Navy, Black).
+             *     They are this rate's own: another matrix over the same attribute has
+             *     its own groups. A value is in one group at most, and every group has a
+             *     column.
+             */
+            groups?: components["schemas"]["handlers.PricingAxisGroup"][];
+            /**
+             * @description Name is what it is called. One that is one of the shop's attributes
+             *     ("Color") holds its values to that attribute's, spelled as the
+             *     attribute spells them, and is read off the product when it says. Any
+             *     other name ("Ink colours") is free text and is asked for.
+             */
+            name: string;
+        };
+        "handlers.PricingAxisGroup": {
+            /** @description Name is the group's, and not a value of the attribute. */
+            name: string;
+            values: string[];
+        };
+        "handlers.PricingChoice": {
+            axis?: string;
+            /**
+             * @description Group is the group whose figures applied, when the value has none of
+             *     its own; Other says they were those of every value not listed ("*").
+             */
+            group?: string;
+            other?: boolean;
+            /**
+             * @description Value is what the line is: "Navy". On an add-on whose run has several
+             *     values priced alike it is what covers them, a group's name or "*".
+             */
+            value?: string;
+        };
         "handlers.PricingColumn": {
+            /**
+             * @description At is what the column covers on each axis, in the axes' order: a
+             *     value, a group's name, or "*" for every value that has no column of
+             *     its own and is in no group that has. Joined with "|" it is the key of
+             *     the column's figures in each tier's cells and costCells: "Darks|2XL".
+             */
+            at: string[];
             /**
              * @description Setups is how many setup fees a run in this column pays: 2 for a
              *     two-colour print. 1 when omitted.
              */
             setups?: number;
-            /** @description Value is the option value that picks the column ("2", "2XL"). */
-            value: string;
         };
         "handlers.PricingColumns": {
             /**
-             * @description By names the option that picks the column, as the client knows it
-             *     ("Ink colours", "Size").
+             * @description Axes are what the price depends on, most important first, at most 4.
+             *     When a line fits several columns, the one that fits closest on the
+             *     first axis prices it, then on the second.
              */
-            by: string;
+            axes: components["schemas"]["handlers.PricingAxis"][];
+            /**
+             * @description Values are the combinations priced, at most 100. Not every one has to
+             *     be: a combination no column covers is not sold at this rate.
+             */
             values: components["schemas"]["handlers.PricingColumn"][];
+        };
+        "handlers.PricingExtra": {
+            /**
+             * @description Attribute is one of the shop's attributes ("Inks"), and Values the
+             *     ones of its values charged extra, spelled as it spells them. A value
+             *     is in one charge of a rate at most.
+             */
+            attribute: string;
+            /**
+             * @description Name is what the charge is called ("Metallic ink"). It is no axis's
+             *     name: a line written by staff says how many it has under it, in
+             *     rateChoices ({"Metallic ink": "1"}). A store's line need not: the
+             *     server counts them in the answer to the question about the attribute.
+             */
+            name: string;
+            /** @description SetupCents is added to the setup fee. */
+            setupCents?: number;
+            /**
+             * @description UnitAmountCents is added to the price of every unit, the same at every
+             *     tier and with no margin on it. On a rate by size it is per piece.
+             */
+            unitAmountCents?: number;
+            values: string[];
+        };
+        "handlers.PricingExtraCount": {
+            count?: number;
+            name?: string;
+            setupCents?: number;
+            unitAmountCents?: number;
         };
         "handlers.PricingRate": {
             basis: components["schemas"]["pricing.Basis"];
             cell?: components["schemas"]["pricing.CellKind"];
             columns?: components["schemas"]["handlers.PricingColumns"];
+            /**
+             * @description Extras are charges for some of what a line chose, at most 50. Only on
+             *     a pricing matrix.
+             */
+            extras?: components["schemas"]["handlers.PricingExtra"][];
             floorFromList?: boolean;
             minimumCents?: number;
+            /**
+             * @description MinItemMeasure is the least each piece is charged as, in unit (squared
+             *     for an area, cubed for a volume). Refused on a rate by quantity and on
+             *     a material's cost. Not minQuantity, which counts pieces.
+             */
+            minItemMeasure?: number;
             minQuantity?: number;
             mode?: components["schemas"]["pricing.TierMode"];
             setupCents?: number;
@@ -1211,13 +1361,25 @@ export interface components {
         };
         "handlers.PricingTier": {
             /**
-             * @description Cells is the tier's figure in each column, by the column's value, on
-             *     a rate with columns: cents, or basis points when the rate's cell is
+             * @description Cells is the tier's figure in each column, by the column's key, on a
+             *     rate with columns: cents, or basis points when the rate's cell is
              *     margin or markup. One for every column, in place of the figures above.
              */
             cells?: {
                 [key: string]: number;
             };
+            costCells?: {
+                [key: string]: number;
+            };
+            /**
+             * @description CostCents is what the tier costs the shop, in cents per perUnits, and
+             *     CostCells the same per column on a rate with columns. Only on a
+             *     pricing matrix whose cell is cents, on every tier or on none. They
+             *     price nothing: a line priced here takes its cost from them when its
+             *     product has no materials or production to cost it. Withheld wherever
+             *     costs are (LIST_MATERIALS), and never shown to a shopper.
+             */
+            costCents?: number;
             /**
              * @description MarginBps is the tier's margin on cost in basis points (4000 is 40%),
              *     on a rate whose cell is margin; less than 10000.
@@ -1257,7 +1419,10 @@ export interface components {
             options?: components["schemas"]["models.ListingOptions"];
             priceId?: string;
             quantity?: number;
-            rateColumn?: string;
+            /** @description RateChoices is what was chosen for the line's price, as it was saved. */
+            rateChoices?: {
+                [key: string]: string;
+            };
             size?: components["schemas"]["LineSize"];
             /**
              * @description Uploads are the files the line's file answers name, for a page to
@@ -1268,6 +1433,14 @@ export interface components {
             uploads?: components["schemas"]["handlers.PublicCheckoutUploadResponse"][];
         };
         "handlers.PublicCartQuoteLine": {
+            /**
+             * @description AddedFor is present on a line the request did not send: the index in
+             *     lines of the one it belongs to. For the rest of a print charged apart
+             *     that is the print; for a setup fee, the line that calls for it. The
+             *     sizes of one shirt pay one fee between them, which is then added for
+             *     the one whose fee is the largest, the first when they are equal.
+             */
+            addedFor?: number;
             amountCents?: number;
             depositRefundable?: boolean;
             dueNowCents?: number;
@@ -1371,12 +1544,12 @@ export interface components {
         "handlers.PublicCartStatus": "open" | "ordered";
         "handlers.PublicCheckoutLineRequest": {
             /**
-             * @description Fields answer the line's form (the listing's fields, and its option's),
+             * @description Fields answer the line's form (its option's fields, or its add-on's),
              *     by field key. A file field takes the uploadToken POST
              *     /public/stores/{storeId}/uploads returned; a files field, a list of
              *     them. A required field left empty, a key the form does not ask, a value
-             *     of the wrong kind, or an upload that expired or was used is a 400 keyed
-             *     lines[i].fields.<key>.
+             *     of the wrong kind, or an upload that expired or another order used is a
+             *     400 keyed lines[i].fields.<key>. One upload may answer several lines.
              */
             fields?: {
                 [key: string]: unknown;
@@ -1385,17 +1558,28 @@ export interface components {
             priceId: string;
             quantity: number;
             /**
-             * @description RateColumn picks the column of a price in columns
-             *     (prices[].rate.columns): one of its values, the ink colours of a print.
-             *     Required for such a price (400 keyed lines[i].rateColumn, naming the
-             *     values) and refused for any other.
+             * @description RateChoices answers what the price asks (prices[].ask), by name:
+             *     {"Ink colours": "2"}. Every name in ask is required (400 keyed
+             *     lines[i].rateChoices, naming the values) unless a field answers it
+             *     (fields[].rateChoice): send those in fields, with a quote too, and
+             *     leave them out here. What the option already is
+             *     (its colour) is not asked; sent anyway it must agree, and a name the
+             *     price does not depend on is refused.
              */
-            rateColumn?: string;
+            rateChoices?: {
+                [key: string]: string;
+            };
             /**
              * @description Size is one item's dimensions, for a price that carries a rate by
-             *     length, area, volume or weight (options[].prices[].rate): required for such a
-             *     price, refused for any other. The server works the amount out; POST
+             *     length, area, volume or weight (options[].prices[].rate) or a
+             *     sizeBasis: required for such a price. The server works the amount out; POST
              *     /public/stores/{storeId}/quote returns it before checkout.
+             *
+             *     It is also how large the artwork is, width and height, when the line
+             *     buys something with a maxSize or its answers pick a choice with a
+             *     maxSize: optional, kept on the order line, and refused (400 keyed
+             *     lines[i].size) when it does not fit, by the quote as by the checkout.
+             *     Refused for any other line.
              */
             size?: components["schemas"]["LineSize"];
         };
@@ -1460,8 +1644,34 @@ export interface components {
             size?: number;
             url?: string;
         };
+        "handlers.PublicFormChoiceResponse": {
+            code?: string;
+            /**
+             * @description ColorHex is the swatch of a colour, and Code what the trade calls it
+             *     ("PMS 199 C").
+             */
+            colorHex?: string;
+            defaultSize?: components["schemas"]["LineSize"];
+            key?: string;
+            label?: string;
+            /**
+             * @description MaxSize is the largest something made at or in this choice may be: the
+             *     room for artwork at a place, the longest a colour comes in. The line's
+             *     size has to fit it. DefaultSize is the size to start an input at; a
+             *     dimension it leaves out is the page's to fill in.
+             */
+            maxSize?: components["schemas"]["LineSize"];
+        };
         "handlers.PublicFormFieldResponse": {
-            choices?: components["schemas"]["models.CustomFieldChoice"][];
+            /**
+             * @description Attribute is the name of the shop's attribute the choices come from:
+             *     the one a price's rate.extras[].attribute and rate.columns.axes[].name
+             *     go by. Match an extra charge to a choice by it and the choice's label
+             *     together, since two attributes may have a value of the same name.
+             *     Absent on a question with choices of its own.
+             */
+            attribute?: string;
+            choices?: components["schemas"]["handlers.PublicFormChoiceResponse"][];
             /**
              * @description Currency is a money field's currency; its answer is in the smallest
              *     unit of it.
@@ -1476,6 +1686,14 @@ export interface components {
             fieldKey?: string;
             helpText?: string;
             name?: string;
+            /**
+             * @description RateChoice is the pricing choice the answer gives, one of the names in
+             *     a price's ask: do not draw a picker for that name as well, and leave it
+             *     out of rateChoices. A single_select gives the choice, a multi_select
+             *     how many were picked (three inks are priced at three), an integer its
+             *     number. Absent on a question that prices nothing.
+             */
+            rateChoice?: string;
             required?: boolean;
             type?: components["schemas"]["models.CustomFieldType"];
         };
@@ -1496,6 +1714,17 @@ export interface components {
             typography?: components["schemas"]["models.FontFamily"];
         };
         "handlers.PublicListingAddonResponse": {
+            /**
+             * @description Fields is the form a line of this add-on answers: the artwork, where
+             *     it goes, the inks. Two prints are two lines, each with its answers;
+             *     one upload token may answer both. Empty when it asks nothing.
+             */
+            fields?: components["schemas"]["handlers.PublicFormFieldResponse"][];
+            /**
+             * @description MaxSize is the largest it is made. A line may then carry its size,
+             *     which has to fit this and the maxSize of the choices its answers make.
+             */
+            maxSize?: components["schemas"]["LineSize"];
             name?: string;
             prices?: components["schemas"]["handlers.PublicPriceResponse"][];
             productId?: string;
@@ -1504,6 +1733,14 @@ export interface components {
              *     quote and the checkout refuse one that does not (code ADDON_REQUIRED).
              */
             required?: boolean;
+            /**
+             * @description RequiredGroup names add-ons of which the cart must take at least one,
+             *     this being one of them (a screen print or a transfer): show them
+             *     together under the name. Taking two is fine. The quote and the
+             *     checkout refuse a cart with none (code ADDON_REQUIRED). Absent when
+             *     the add-on is in no group.
+             */
+            requiredGroup?: string;
             thumbnail?: components["schemas"]["handlers.PublicFileResponse"];
         };
         "handlers.PublicListingListResponse": {
@@ -1512,6 +1749,17 @@ export interface components {
             nextCursor?: string;
             total?: number;
             totalCapped?: boolean;
+        };
+        "handlers.PublicListingOptionDetail": {
+            /** @description Name is the key of each option's options map, one of optionNames. */
+            name?: string;
+            /**
+             * @description Values are the ones an option that can be bought has, spelled as the
+             *     options spell them, in the order to draw them (S, M, L, not L, M, S). A
+             *     value with a colorHex is a colour: draw a swatch. One without is text,
+             *     also among colours (a heather has no one colour).
+             */
+            values?: components["schemas"]["CatalogAttributeValue"][];
         };
         "handlers.PublicListingOptionResponse": {
             deposit?: components["schemas"]["handlers.ListingDepositBody"];
@@ -1526,6 +1774,11 @@ export interface components {
              *     own pinned price.
              */
             id?: string;
+            /**
+             * @description MaxSize is the largest the product is made, for a size input: a line
+             *     whose size is larger is refused. Absent when there is no limit.
+             */
+            maxSize?: components["schemas"]["LineSize"];
             name?: string;
             options?: components["schemas"]["models.ListingOptions"];
             /**
@@ -1568,6 +1821,11 @@ export interface components {
              *     whose options are left for the listing's own read.
              */
             optionCount?: number;
+            /**
+             * @description OptionDetails is what each of optionNames may be, in the same order,
+             *     for drawing the pickers. Also on a card, whose options are left out.
+             */
+            optionDetails?: components["schemas"]["handlers.PublicListingOptionDetail"][];
             optionNames?: string[];
             options?: components["schemas"]["handlers.PublicListingOptionResponse"][];
             /**
@@ -1689,6 +1947,14 @@ export interface components {
             /** @description ReceiptURL is the paid invoice's page, once the order is placed. */
             receiptUrl?: string;
             shipping?: components["schemas"]["handlers.OrderShippingResponse"];
+            /**
+             * @description ShopURL is the shopper's page of the store the order was placed in,
+             *     built by the server on the shop's own domain when it has one: where a
+             *     page with nothing to pay (a replaced checkout, a canceled order) sends
+             *     the shopper back to. Absent for an order from an estimate, and when the
+             *     store has been deleted.
+             */
+            shopUrl?: string;
             storeId?: string;
             stripeConnectAccountId?: string;
             /**
@@ -1707,12 +1973,22 @@ export interface components {
             totalCents?: number;
         };
         "handlers.PublicPriceResponse": {
+            /**
+             * @description Ask is what the shopper has to choose for this price besides the
+             *     quantity, by the names of rate.columns.axes: send each in the line's
+             *     rateChoices. Absent when there is nothing to choose. On an add-on it
+             *     leaves out what the option it goes on already says, although
+             *     rate.columns still has it: a print on a navy shirt is not asked the
+             *     shirt's colour.
+             */
+            ask?: string[];
             cadence?: components["schemas"]["models.BillingCadence"];
             currency?: components["schemas"]["models.CurrencyCode"];
             /**
              * @description FromCents is the least one unit comes to at this price today: one
              *     unit, or each at rate.minQuantity when a line may not be one; in the
-             *     rate's first column. Absent when it cannot be said without a size.
+             *     rate's cheapest column. On a price by size it is one unit of measure,
+             *     or a piece of rate.minItemMeasure when there is one. Absent when it cannot be said without a size.
              *     Show it as "from"; unitAmountCents is 0 on a price the server works
              *     out.
              */
@@ -1731,11 +2007,27 @@ export interface components {
              *
              *     For a price the server works out (on a pricing matrix, on a cost, in
              *     columns, or with breaks read from the whole run) it is the rate that
-             *     prices it now, without the shop's margin: draw rate.columns as a picker
-             *     and send the choice as the line's rateColumn, show rate.minQuantity and
+             *     prices it now, without the shop's margin. On an option it is the part
+             *     of it for that option (the navy shirt's figures out of a rate by
+             *     colour), so its columns are only what the shopper still chooses. Draw a
+             *     picker for each name in ask, show rate.minQuantity and
              *     rate.setupCents, and ask the quote for every amount.
              */
             rate?: components["schemas"]["handlers.PricingRate"];
+            /**
+             * @description SizeBasis is present when a line at this price must give a size, and
+             *     says what is measured: length, area, volume or weight. It is the one
+             *     field to ask whether to draw a size input: rate.basis is by size for
+             *     some of these prices and not for others (a banner priced on what its
+             *     vinyl costs). Start the input in sizeUnit, and ask the quote for the
+             *     amount; a line without a size is refused (400 keyed lines[i].size).
+             */
+            sizeBasis?: components["schemas"]["pricing.Basis"];
+            /**
+             * @description SizeUnit is the unit to start that size input in. Present with
+             *     sizeBasis.
+             */
+            sizeUnit?: components["schemas"]["pricing.Unit"];
             taxBehavior?: components["schemas"]["models.PriceTaxBehavior"];
             unitAmountCents?: number;
         };
@@ -1797,6 +2089,14 @@ export interface components {
                 [key: string]: string;
             };
             error?: string;
+            /**
+             * @description SplitInto comes with the code LINE_NEEDS_SPLITTING: the line details
+             *     names has to be one line for each of these, with it as the line's
+             *     rateChoices and everything else the same.
+             */
+            splitInto?: {
+                [key: string]: string;
+            }[];
         };
         LineSize: {
             /** @description Amount is the measure given directly, instead of dimensions. */
@@ -1829,15 +2129,6 @@ export interface components {
         };
         /** @enum {string} */
         "models.CurrencyCode": "USD" | "CAD" | "GBP";
-        "models.CustomFieldChoice": {
-            /**
-             * @description Key is the option's identity: lowercase letters, digits and
-             *     underscores, generated from the first label when not given, and kept
-             *     through every rename.
-             */
-            key?: string;
-            label?: string;
-        };
         /** @enum {string} */
         "models.CustomFieldType": "string" | "number" | "integer" | "money" | "boolean" | "date" | "object" | "single_select" | "multi_select" | "multiline" | "html" | "url" | "phone" | "contact" | "company" | "user" | "address" | "file" | "files";
         /**

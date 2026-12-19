@@ -3,12 +3,13 @@
 import { useRef, useState, type ReactNode } from "react";
 import {
   answerSummary,
+  askedChoices,
   cartLineKey,
   isAddonLine,
   rateHasAmounts,
-  defaultUnitForBasis,
   formatLinePricing,
   isBySize,
+  lineNeedsChoice,
   lineNeedsSize,
   MAX_LINE_QUANTITY,
   paymentTermsText,
@@ -18,11 +19,23 @@ import {
   quotedTermsText,
   refusalMessage,
   sizeDraftFrom,
+  quotedPartLabel,
+  rateChoicesFor,
+  rateChoicesText,
+  pricingExtrasText,
   sizeFromDraft,
+  sizeLimits,
+  sizeNeeded,
+  sizeQuestion,
+  uploadsIn,
   validateAnswers,
   type CartLine,
+  type CartResult,
   type FieldDrafts,
+  type MissingAddon,
+  type QuoteLine,
   type SizeDraft,
+  type SizeQuestion,
   type StoreFailure,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
@@ -38,6 +51,7 @@ import {
   LineFieldsForm,
   Money,
   QuantityStepper,
+  RateChoicePicker,
   RateTable,
   SizeInput,
   Spinner,
@@ -104,6 +118,41 @@ function useRowIds(lines: CartLine[]): string[] {
   return ids;
 }
 
+/** A line's size as its row asks for it: what is typed, else what it was added with. */
+function lineSizeQuestion(
+  line: CartLine,
+  typed: SizeDraft | undefined,
+  locale: string
+): SizeQuestion {
+  const unit = sizeNeeded(line)?.unit ?? sizeLimits(line)[0]?.max.unit ?? "in";
+  return sizeQuestion({
+    ...line,
+    draft: typed ?? sizeDraftFrom(line.size, unit),
+    locale,
+  });
+}
+
+/**
+ * The size to keep for what is typed. A side left blank goes as it is, so
+ * the server names it rather than the size being dropped unsaid.
+ */
+const typedSize = (q: SizeQuestion) =>
+  q.check.ok
+    ? q.check.size
+    : sizeFromDraft({ ...q.draft, mode: "dims" }, "volume");
+
+/** A line as the price it was added at: what it asks, and its rate. */
+const lineAsk = (line: CartLine) => ({
+  ...(line.ask ? { ask: line.ask } : {}),
+  ...(line.rate ? { rate: line.rate } : {}),
+});
+
+/** What to say about a required add-on only the shopper can choose. */
+const toChooseText = ({ listing, group, addons }: MissingAddon): string =>
+  group
+    ? `${listing.name ?? "An item"} needs at least one ${group}.`
+    : `${listing.name ?? "An item"} needs ${addons[0]?.name ?? "an add-on"}, which has details to fill in.`;
+
 export interface CartProps {
   /** Where "Check out" goes; leave out when the checkout is on the same page. */
   checkoutHref?: string;
@@ -146,9 +195,11 @@ export function Cart({
   const invalid = failure?.kind === "invalid" ? failure : null;
   // A refusal on one line, from the checkout or the cart's own quote.
   const lineFailure = lineFailureOf(failure) ?? lineFailureOf(pricing.failure);
-  useRequiredAddonRepair(pricing.failure ?? failure);
+  const toChoose = useRequiredAddonRepair(pricing.failure ?? failure);
   const sizesMissing = lines.some(lineNeedsSize);
-  const working = !sizesMissing && !pricing.failed;
+  const choicesMissing = lines.some(lineNeedsChoice);
+  const working = !sizesMissing && !choicesMissing && !pricing.failed;
+  const uploads = uploadsIn(lines.map((l) => l.answers));
   const currency = pricing.quote?.currency ?? cart.currency;
   const splitsPayment = (pricing.quote?.lines ?? []).some(
     (l) =>
@@ -161,23 +212,45 @@ export function Cart({
       feedback.set({ failure: null });
   };
 
-  const setAnswers = (index: number, line: CartLine, answers: FieldDrafts) => {
-    const result = cart.setAnswers(index, answers);
+  /** After a line changed: its message, its open details and its refusal move with it. */
+  const changed = (
+    index: number,
+    line: CartLine,
+    result: CartResult,
+    open = openLines[cartLineKey(line)] === true
+  ): boolean => {
     setLineMessage(result.ok ? null : refusalMessage(result.refusal));
-    if (!result.ok) return;
+    // Refused (a merge past a limit): the row keeps what matches the cart.
+    if (!result.ok) return false;
+    const next = result.cart.lines[index];
+    if (open && next)
+      setOpenLines((prev) => ({ ...prev, [cartLineKey(next)]: true }));
+    clearLineFailure(index, result.cart.lines.length < lines.length);
+    return true;
+  };
+
+  const setAnswers = (
+    index: number,
+    line: CartLine,
+    rowId: string,
+    answers: FieldDrafts
+  ) => {
+    const result = cart.setAnswers(index, answers);
+    if (!changed(index, line, result, true) || !result.ok) return;
+    const next = result.cart.lines[index];
     const key = cartLineKey(line);
-    const nextKey = cartLineKey({ ...line, answers });
-    setOpenLines((prev) => ({ ...prev, [nextKey]: true }));
-    if (feedback.lineErrors[key]) {
+    // Another place may take no size: what was typed for the last one goes.
+    if (line.size && next && !next.size)
+      setSizeDrafts(({ [rowId]: _gone, ...rest }) => rest);
+    if (next && feedback.lineErrors[key]) {
       const { [key]: _gone, ...rest } = feedback.lineErrors;
       feedback.set({
         lineErrors: {
           ...rest,
-          [nextKey]: validateAnswers(line.form ?? [], answers),
+          [cartLineKey(next)]: validateAnswers(line.form ?? [], answers),
         },
       });
     }
-    clearLineFailure(index, result.cart.lines.length < lines.length);
   };
 
   const setSize = (
@@ -186,19 +259,26 @@ export function Cart({
     rowId: string,
     draft: SizeDraft
   ) => {
-    if (!line.rate) return;
-    const size = sizeFromDraft(draft, line.rate.basis);
-    const result = cart.setSize(index, size);
-    setLineMessage(result.ok ? null : refusalMessage(result.refusal));
-    // Refused (a merge past a limit): the row keeps the draft matching the cart.
-    if (!result.ok) return;
-    setSizeDrafts((prev) => ({ ...prev, [rowId]: draft }));
-    const key = cartLineKey(line);
-    const { size: _old, ...rest } = line;
-    const nextKey = cartLineKey(size ? { ...rest, size } : rest);
-    if (key !== nextKey && openLines[key])
-      setOpenLines((prev) => ({ ...prev, [nextKey]: true }));
-    clearLineFailure(index, result.cart.lines.length < lines.length);
+    const size = typedSize(lineSizeQuestion(line, draft, locale));
+    if (changed(index, line, cart.setSize(index, size)))
+      setSizeDrafts((prev) => ({ ...prev, [rowId]: draft }));
+  };
+
+  const setRateChoice = (
+    index: number,
+    line: CartLine,
+    name: string,
+    value: string
+  ) => {
+    const choices = { ...line.rateChoices, [name]: value };
+    changed(
+      index,
+      line,
+      cart.setRateChoices(
+        index,
+        askedChoices(lineAsk(line), line.form ?? [], choices) ?? {}
+      )
+    );
   };
 
   const setQuantity = (index: number, quantity: number) => {
@@ -245,6 +325,8 @@ export function Cart({
           const flagged = placed != null;
           const addon = isAddonLine(line);
           const quoted = pricing.lines[index];
+          const parts = pricing.parts[index] ?? [];
+          const amount = pricing.amounts[index];
           // Only "Remove" for a line that can't be bought: no longer sold,
           // or a price the shop has to fix.
           const removeOnly =
@@ -258,23 +340,35 @@ export function Cart({
               ])
             ),
             ...feedback.lineErrors[key],
+            ...(pricing.failure?.kind === "invalid"
+              ? pricing.failure.lineFields?.[index]
+              : undefined),
             ...invalid?.lineFields?.[index],
           };
           const hasFieldErrors = Object.keys(fieldErrors).length > 0;
           const open = openLines[key] === true || hasFieldErrors;
-          const bySize = isBySize(line.rate);
-          const sizeDraft =
-            sizeDrafts[rowId] ??
-            sizeDraftFrom(
-              line.size,
-              line.rate?.unit ?? defaultUnitForBasis(line.rate?.basis) ?? "ft"
+          const size = lineSizeQuestion(line, sizeDrafts[rowId], locale);
+          const asks = rateChoicesFor(lineAsk(line), form);
+          // A required add-on goes when its listing's last item does, or
+          // while the cart has it at another place too.
+          const locked =
+            addon &&
+            line.required === true &&
+            !removeOnly &&
+            !lines.some(
+              (l, i) =>
+                i !== index &&
+                l.listingId === line.listingId &&
+                l.priceId === line.priceId
             );
           const sizeError =
             invalid?.lineSizes?.[index] ??
             pricing.sizeErrors?.[index] ??
             (lineNeedsSize(line)
               ? "Enter the size you need to see the price."
-              : undefined);
+              : size.check.ok
+                ? undefined
+                : size.check.message);
           const terms = quoted?.paymentTiming
             ? quotedTermsText(quoted, line.currency, { locale })
             : paymentTermsText(line, line.currency, { locale });
@@ -284,6 +378,8 @@ export function Cart({
           const breakdown = formatLinePricing(quoted?.pricing, line.currency, {
             locale,
           });
+          const extrasText = (q: QuoteLine | undefined) =>
+            pricingExtrasText(q?.pricing, line.currency, { locale });
           const summary = form
             .map((field) => ({
               field,
@@ -298,11 +394,13 @@ export function Cart({
               data-unavailable={line.unavailable ? "" : undefined}
               data-invalid={flagged || hasFieldErrors ? "" : undefined}
               data-state={
-                quoted?.amountCents != null
+                amount != null
                   ? "priced"
                   : lineNeedsSize(line)
                     ? "needs-size"
-                    : "pricing"
+                    : lineNeedsChoice(line)
+                      ? "needs-choice"
+                      : "pricing"
               }
             >
               <div className="bb-cart__line-head">
@@ -317,12 +415,19 @@ export function Cart({
                   {line.optionLabel && (
                     <p className="bb-hint">{line.optionLabel}</p>
                   )}
+                  {/* Where the pickers can't be drawn, what was chosen is still said. */}
+                  {line.rateChoices && asks.length === 0 && (
+                    <p className="bb-hint">
+                      {rateChoicesText(line.rateChoices)}
+                    </p>
+                  )}
                   {line.unavailable ? (
                     <p className="bb-error">
                       No longer sold. Remove it to check out the rest.
                     </p>
                   ) : addon ? (
-                    quoted?.quantity != null && (
+                    quoted?.quantity != null &&
+                    parts.length === 0 && (
                       <p className="bb-hint">
                         For {quoted.quantity}{" "}
                         {quoted.quantity === 1 ? "item" : "items"}
@@ -359,6 +464,21 @@ export function Cart({
                   )}
                 </div>
               </div>
+              {!removeOnly &&
+                asks.map((choice, i) => (
+                  <RateChoicePicker
+                    key={choice.name}
+                    choice={choice}
+                    value={line.rateChoices?.[choice.name]}
+                    onChange={(v) => setRateChoice(index, line, choice.name, v)}
+                    id={`bb-cart-${rowId}-ask-${i}`}
+                    error={
+                      line.rateChoices?.[choice.name]
+                        ? undefined
+                        : `Choose ${choice.name} to see the price.`
+                    }
+                  />
+                ))}
               {form.length > 0 && !removeOnly && (
                 <div className="bb-cart__details">
                   {!open && summary.length > 0 && (
@@ -389,18 +509,27 @@ export function Cart({
                     <LineFieldsForm
                       fields={form}
                       drafts={line.answers ?? {}}
-                      onChange={(answers) => setAnswers(index, line, answers)}
+                      onChange={(answers) =>
+                        setAnswers(index, line, rowId, answers)
+                      }
                       errors={fieldErrors}
                       formKey={rowId}
                       idPrefix={`bb-cart-${rowId}`}
+                      price={{
+                        ...(line.rate ? { rate: line.rate } : {}),
+                        currency: line.currency,
+                      }}
+                      reusable={uploads}
                     />
                   )}
                 </div>
               )}
-              {bySize && line.rate && !removeOnly && (
+              {size.offered && !removeOnly && (
                 <SizeInput
-                  basis={line.rate.basis}
-                  value={sizeDraft}
+                  basis={size.basis}
+                  sides={size.sides}
+                  hint={size.hint}
+                  value={size.draft}
                   onChange={(next) => setSize(index, line, rowId, next)}
                   idPrefix={`bb-cart-${rowId}-size`}
                   error={sizeError}
@@ -416,8 +545,7 @@ export function Cart({
                     max={MAX_LINE_QUANTITY}
                   />
                 )}
-                {/* A required add-on goes when its listing's last item does. */}
-                {!(addon && line.required && !removeOnly) && (
+                {!locked && (
                   <button
                     type="button"
                     className="bb-button bb-button--ghost bb-cart__remove"
@@ -432,26 +560,49 @@ export function Cart({
                   </button>
                 )}
                 <span className="bb-cart__amount">
-                  {quoted?.amountCents != null ? (
-                    <Money
-                      cents={quoted.amountCents}
-                      currency={line.currency}
-                    />
-                  ) : working && !lineNeedsSize(line) ? (
+                  {amount != null ? (
+                    <Money cents={amount} currency={line.currency} />
+                  ) : working ? (
                     <Spinner label="Working out the price" />
                   ) : (
                     "—"
                   )}
-                  {breakdown && (
+                  {/* Charged apart on some of the items: what each part is. */}
+                  {parts.map((part, i) => (
+                    <span key={i} className="bb-cart__part bb-hint">
+                      <span>
+                        {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
+                      </span>
+                      <Money
+                        cents={part.amountCents}
+                        currency={line.currency}
+                      />
+                      {extrasText(part) && (
+                        <span className="bb-cart__breakdown">
+                          {extrasText(part)}
+                        </span>
+                      )}
+                    </span>
+                  ))}
+                  {parts.length === 0 && breakdown && (
                     <span className="bb-hint bb-cart__breakdown">
                       {breakdown}
+                    </span>
+                  )}
+                  {parts.length === 0 && extrasText(quoted) && (
+                    <span className="bb-hint bb-cart__breakdown">
+                      {extrasText(quoted)}
                     </span>
                   )}
                 </span>
               </div>
               {placed &&
                 !(placed.kind === "invalid" && placed.fieldKey) &&
-                !(placed.kind === "invalid" && placed.lineSizes?.[index]) && (
+                !(
+                  placed.kind === "invalid" &&
+                  placed.lineSizes?.[index] &&
+                  size.offered
+                ) && (
                   <p className="bb-error" role="alert">
                     {placed.message}
                   </p>
@@ -514,21 +665,42 @@ export function Cart({
           <dd>Tax and delivery at checkout</dd>
         </div>
       </dl>
-      {pricing.error && !lineFailureOf(pricing.failure) && (
+      {toChoose.length > 0 && (
         <div className="bb-alert" role="alert">
-          <p>{pricing.error}</p>
-          <button
-            type="button"
-            className="bb-button bb-button--secondary"
-            onClick={pricing.refetch}
-          >
-            Try again
-          </button>
+          {toChoose.map((missing, i) => (
+            <p key={i}>
+              {toChooseText(missing)}{" "}
+              {paths.listing && (
+                <Link href={paths.listing(missing.listing)} className="bb-link">
+                  Choose it
+                </Link>
+              )}
+            </p>
+          ))}
         </div>
       )}
+      {pricing.error &&
+        toChoose.length === 0 &&
+        !lineFailureOf(pricing.failure) && (
+          <div className="bb-alert" role="alert">
+            <p>{pricing.error}</p>
+            <button
+              type="button"
+              className="bb-button bb-button--secondary"
+              onClick={pricing.refetch}
+            >
+              Try again
+            </button>
+          </div>
+        )}
       {sizesMissing && (
         <p className="bb-hint">
           Every item priced by size needs its size before checkout.
+        </p>
+      )}
+      {choicesMissing && (
+        <p className="bb-hint">
+          Some items need a choice made before there is a price.
         </p>
       )}
       <div className="bb-cart__actions">

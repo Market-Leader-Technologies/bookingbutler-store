@@ -44,12 +44,13 @@ const tee: Listing = {
           currency: "USD",
           unitAmountCents: 0,
           fromCents: 150,
+          ask: ["Ink colours"],
           rate: {
             basis: "quantity",
             tiers: [{ start: 1 }],
             columns: {
-              by: "Ink colours",
-              values: [{ value: "1" }, { value: "2", setups: 2 }],
+              axes: [{ name: "Ink colours" }],
+              values: [{ at: ["1"] }, { at: ["2"], setups: 2 }],
             },
           },
         },
@@ -130,7 +131,7 @@ describe("add-ons and matrix prices", () => {
     const { cart } = mount(<ListingDetail listing={tee} />);
     expect(screen.getByText("from $9.40")).toBeTruthy();
     expect(screen.queryByText("$0.00")).toBeNull();
-    expect(screen.getByText(/Minimum 12/)).toBeTruthy();
+    expect(screen.getByText(/Minimum 12 pieces/)).toBeTruthy();
     const front = screen.getByLabelText(/Front print/) as HTMLInputElement;
     expect(front.checked).toBe(true);
     expect(front.disabled).toBe(true);
@@ -150,7 +151,7 @@ describe("add-ons and matrix prices", () => {
       expect.objectContaining({
         priceId: "price-print",
         kind: "addon",
-        rateColumn: "2",
+        rateChoices: { "Ink colours": "2" },
         quantity: 1,
       }),
     ]);
@@ -184,9 +185,10 @@ describe("add-ons and matrix prices", () => {
         quantity: 1,
         kind: "addon",
         required: true,
-        rateColumn: "1",
+        ask: ["Ink colours"],
+        rateChoices: { "Ink colours": "1" },
         name: "Front print",
-        optionLabel: "Ink colours: 1",
+        optionLabel: "",
         unitAmountCents: 0,
         currency: "USD",
       },

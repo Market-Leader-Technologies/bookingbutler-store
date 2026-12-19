@@ -44,13 +44,22 @@ export const STORE_HAS_NO_DELIVERY =
  */
 export const BELOW_MINIMUM_QUANTITY =
   "BELOW_MINIMUM_QUANTITY" satisfies ValidationErrorCode;
-/** 400 keyed `lines`: an add-on the listing requires is missing from the cart. */
+/**
+ * 400 keyed `lines`: an add-on the listing requires, or every one of a group
+ * of which it requires one, is missing from the cart.
+ */
 export const ADDON_REQUIRED = "ADDON_REQUIRED" satisfies ValidationErrorCode;
 /** 400 keyed `lines[i].priceId`: the price can't be worked out; the shop has to fix it. */
 export const PRICE_UNAVAILABLE =
   "PRICE_UNAVAILABLE" satisfies ValidationErrorCode;
 /** 409 on the checkout or a stored cart's save: an order was placed from the cart. */
 export const CART_ORDERED = "CART_ORDERED" satisfies ConflictErrorCode;
+/**
+ * 409 on the checkout: another checkout of the same stored cart was made at
+ * the same moment (a second tab). Only a cart's newest checkout can be paid.
+ */
+export const CHECKOUT_REPLACED =
+  "CHECKOUT_REPLACED" satisfies ConflictErrorCode;
 /** 409 on the receipt: the checkout was never completed. */
 export const ORDER_NOT_PLACED = "ORDER_NOT_PLACED";
 
@@ -67,6 +76,7 @@ export const STORE_ERROR_CODES = [
   ADDON_REQUIRED,
   PRICE_UNAVAILABLE,
   CART_ORDERED,
+  CHECKOUT_REPLACED,
   ORDER_NOT_PLACED,
 ] as const;
 export type StoreErrorCode = (typeof STORE_ERROR_CODES)[number];
@@ -294,7 +304,8 @@ export type StoreFailure =
   | { kind: "belowMinimum"; message: string; lineIndex?: number; code: string }
   /**
    * 400 `ADDON_REQUIRED` (keyed `lines`): an add-on a listing requires is
-   * missing. Add it (`addRequiredAddons`) and quote again.
+   * missing. `missingRequiredAddons` says which can be added as they are and
+   * which the shopper has to choose.
    */
   | { kind: "addonRequired"; message: string; code: string }
   /**
@@ -312,6 +323,8 @@ export type StoreFailure =
    * Forget the cart (`CartStore.discard`).
    */
   | { kind: "cartOrdered"; message: string }
+  /** 409 `CHECKOUT_REPLACED`: checked out twice at once. Keep the cart; try again. */
+  | { kind: "checkoutReplaced"; message: string }
   /** 503: tax couldn't be worked out just now. The checkout tries again. */
   | { kind: "tax"; message: string }
   /**
@@ -431,6 +444,16 @@ export function classifyError(
       message:
         "This cart has already been ordered. Your cart is empty now; add anything else you need.",
     };
+  if (
+    status === HTTP.CONFLICT &&
+    isStoreApiError(error) &&
+    error.code === CHECKOUT_REPLACED
+  )
+    return {
+      kind: "checkoutReplaced",
+      message:
+        "This cart was checked out somewhere else at the same moment. Try again to pay here.",
+    };
   if (status === HTTP.BAD_REQUEST && isStoreApiError(error)) {
     const message = error.serverMessage;
     const code = error.code;
@@ -449,10 +472,11 @@ export function classifyError(
         kind: "belowMinimum",
         code,
         ...(error.lineIndex != null ? { lineIndex: error.lineIndex } : {}),
-        message: atLine(
-          error.lineIndex,
-          said("fewer than the minimum quantity.")
-        ),
+        // The server's sentence names what is short: the item, or the print.
+        message:
+          error.key && error.details[error.key]
+            ? said("")
+            : atLine(error.lineIndex, said("fewer than the minimum quantity.")),
       };
     if (code === PRICE_UNAVAILABLE)
       return {

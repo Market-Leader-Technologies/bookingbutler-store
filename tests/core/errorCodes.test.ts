@@ -56,6 +56,7 @@ describe("error codes", () => {
       "ADDON_REQUIRED",
       "PRICE_UNAVAILABLE",
       "CART_ORDERED",
+      "CHECKOUT_REPLACED",
       "ORDER_NOT_PLACED",
     ]);
   });

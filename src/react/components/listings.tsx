@@ -5,22 +5,28 @@ import {
   cadenceLabel,
   cardPriceText,
   cardTermsText,
+  cartLineDetail,
   listingDocuments,
   MAX_LINE_QUANTITY,
+  pickedChoices,
   priceText,
+  quotedPartLabel,
   refusalMessage,
+  sameLine,
   type CartLine,
   type CartResult,
   type ListListingsParams,
   type Listing,
   type ListingPage,
-  type PricingColumns,
+  type OptionPicker,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
 import { useCart, useListingQuote, useLocale } from "../useCart";
 import { useListing, useListings } from "../useData";
 import {
   useListingSelection,
+  type AddonChoice,
+  type AddonEntry,
   type AddResult,
   type ListingSelection,
 } from "../useListingSelection";
@@ -28,9 +34,11 @@ import {
   cx,
   LineFieldsForm,
   Money,
+  RateChoicePicker,
   RateTable,
   SizeInput,
   Spinner,
+  Swatch,
 } from "./primitives";
 
 // ─── Card and grid ───────────────────────────────────────────────────────────
@@ -264,36 +272,46 @@ export function AddToCartButton({
 // ─── Listing detail ──────────────────────────────────────────────────────────
 
 /**
- * The server's price for the size, quantity and column chosen, with the
- * add-ons taken and any setup fees (a quote of just those lines).
+ * The server's price for the size, quantity and choices made, with the
+ * add-ons taken, those the cart already has for this listing (they go on
+ * these items too), and any setup fees: a quote of just those lines.
  */
 function LinePrice({ s }: { s: ListingSelection }) {
-  const chosen = s.addons.filter((a) => a.chosen);
-  const addons = chosen.map((a) => ({
-    priceId: a.price.id!,
-    ...(a.column ? { rateColumn: a.column } : {}),
-  }));
-  const priced = Boolean(s.rate) || addons.length > 0;
+  const [item, ...taken] = s.lines;
+  const inCart = s.addons
+    .flatMap((a) => a.inCart)
+    .filter((l) => !taken.some((t) => sameLine(t, l)));
+  const addons = [...taken, ...inCart];
+  const priced =
+    Boolean(s.rate) || addons.length > 0 || s.priceHint !== undefined;
   const quote = useListingQuote({
-    ...(s.listing?.id ? { listingId: s.listing.id } : {}),
-    ...(s.forSale?.id ? { priceId: s.forSale.id } : {}),
+    ...(item ?? { listingId: "", priceId: "" }),
     quantity: s.quantityValid ? s.quantity : 1,
-    ...(s.rate ? { rate: s.rate } : {}),
-    ...(s.size ? { size: s.size } : {}),
-    ...(s.column ? { rateColumn: s.column } : {}),
     addons,
-    enabled: priced && s.quantityValid && (!s.bySize || !!s.size),
+    enabled:
+      priced && Boolean(item) && s.quantityValid && s.priceHint === undefined,
   });
   const currency = quote.quote?.currency ?? s.forSale?.currency;
-  if (!priced || !s.quantityValid) return null;
-  if (s.bySize && !s.size)
-    return (
-      <p className="bb-line-price bb-hint">Enter the size to see the price.</p>
-    );
+  if (!priced || !item || !s.quantityValid) return null;
+  if (s.priceHint !== undefined)
+    return <p className="bb-line-price bb-hint">{s.priceHint}</p>;
   const line = quote.line;
-  const more = [...quote.addonLines, ...quote.extraLines].filter(
-    (l): l is NonNullable<typeof l> => l != null
-  );
+  const row = (l: NonNullable<typeof line>, where = "") => ({
+    name: l.name,
+    count: l.kind === "addon" && l.quantity != null ? ` × ${l.quantity}` : "",
+    where: where && ` on ${where}`,
+    amountCents: l.amountCents,
+  });
+  const more = [
+    ...quote.addonLines.flatMap((l, i) => {
+      // One charged apart on some of the items is a row for each part.
+      const parts = quote.parts[i + 1] ?? [];
+      if (parts.length > 1)
+        return parts.map((part) => row(part, quotedPartLabel(part, parts)));
+      return l ? [row(l)] : [];
+    }),
+    ...quote.extraLines.map((l) => row(l)),
+  ];
   if (line?.amountCents != null && more.length === 0)
     return (
       <p className="bb-line-price" role="status" data-state="ready">
@@ -327,9 +345,8 @@ function LinePrice({ s }: { s: ListingSelection }) {
             <div className="bb-totals__row" key={i}>
               <dt>
                 {l.name}
-                {l.kind === "addon" && l.quantity != null
-                  ? ` × ${l.quantity}`
-                  : ""}
+                {l.count}
+                {l.where}
               </dt>
               <dd>
                 <Money cents={l.amountCents} currency={currency} />
@@ -352,14 +369,20 @@ function LinePrice({ s }: { s: ListingSelection }) {
   if (quote.failure?.kind === "belowMinimum")
     return (
       <p className="bb-line-price bb-hint" data-state="error">
-        {s.minQuantityText ?? quote.failure.message}
+        {/* An add-on's own minimum is the server's to name. */}
+        {(!quote.failure.lineIndex && s.minQuantityText) ||
+          quote.failure.message}
       </p>
     );
-  const sizeError = quote.sizeErrors?.[0];
-  if (sizeError)
+  // Something to change here (a size too large for the place, a combination
+  // with no price): asking again would be refused again.
+  const refusal =
+    Object.values(quote.sizeErrors ?? {})[0] ??
+    (quote.failure?.kind === "invalid" ? quote.failure.message : undefined);
+  if (refusal)
     return (
-      <p className="bb-line-price bb-error" data-state="error">
-        {sizeError}
+      <p className="bb-line-price bb-error" role="alert" data-state="error">
+        {refusal}
       </p>
     );
   if (quote.error)
@@ -384,35 +407,203 @@ function LinePrice({ s }: { s: ListingSelection }) {
   );
 }
 
-/** A picker for a price's column: titled with `columns.by`, offering its values. */
-function ColumnPicker({
-  columns,
-  value,
-  onChange,
+/**
+ * One of the listing's options: buttons, or swatches when any value has a
+ * colour. A value among colours with none of its own shows its picture.
+ */
+function OptionPickerField({
+  picker,
+  s,
+}: {
+  picker: OptionPicker;
+  s: ListingSelection;
+}) {
+  const { name, swatches } = picker;
+  const chosen = s.selected?.options?.[name];
+  return (
+    <fieldset className="bb-options" data-swatches={swatches ? "" : undefined}>
+      <legend className="bb-label">
+        {name}
+        {swatches && chosen && (
+          <span className="bb-options__chosen">: {chosen}</span>
+        )}
+      </legend>
+      <div className="bb-options__values">
+        {picker.values.map(({ value, colorHex, imageUrl }) => {
+          const active = chosen === value;
+          const available = s.isAvailable(name, value);
+          const drawn = swatches && (colorHex || imageUrl);
+          return (
+            <button
+              key={value}
+              type="button"
+              className={cx("bb-option", drawn && "bb-option--swatch")}
+              aria-label={drawn ? value : undefined}
+              title={drawn ? value : undefined}
+              aria-pressed={active}
+              data-selected={active ? "" : undefined}
+              data-unavailable={!available && !active ? "" : undefined}
+              onClick={() => s.choose(name, value)}
+            >
+              {drawn ? (
+                <Swatch colorHex={colorHex} imageUrl={imageUrl} />
+              ) : (
+                value
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+/** One taking of an add-on: what its price asks, its questions, its size. */
+function AddonEntryForm({
+  a,
+  entry,
+  index,
+  id,
+  uploads,
+}: {
+  a: AddonChoice;
+  entry: AddonEntry;
+  index: number;
+  id: string;
+  uploads: ListingSelection["uploads"];
+}) {
+  const name = a.addon.name ?? "Add-on";
+  // Several of one add-on are told apart; a single one needs no heading.
+  const several = a.entries.length > 1 || a.inCart.length > 0;
+  const number = a.inCart.length + index + 1;
+  if (!a.repeatable && !entry.size.offered) return null;
+  return (
+    <div
+      className="bb-addon__entry"
+      {...(several ? { role: "group", "aria-label": `${name} ${number}` } : {})}
+    >
+      {several && (
+        <div className="bb-addon__entry-head">
+          <span className="bb-label" aria-hidden="true">
+            {name} {number}
+          </span>
+          <button
+            type="button"
+            className="bb-button bb-button--ghost"
+            aria-label={`Remove ${name} ${number}`}
+            onClick={entry.remove}
+          >
+            Remove
+          </button>
+        </div>
+      )}
+      {entry.asks.map((choice, i) => (
+        <RateChoicePicker
+          key={choice.name}
+          choice={choice}
+          value={entry.rateChoices[choice.name]}
+          onChange={(v) => entry.setRateChoice(choice.name, v)}
+          id={`${id}-ask-${i}`}
+        />
+      ))}
+      {entry.form.length > 0 && (
+        <LineFieldsForm
+          fields={entry.form}
+          drafts={entry.answers}
+          onChange={entry.setAnswers}
+          errors={entry.answerErrors}
+          onBusyChange={entry.setUploading}
+          formKey={entry.key}
+          idPrefix={`${id}-field`}
+          price={a.price}
+          reusable={uploads}
+        />
+      )}
+      {entry.size.offered && (
+        <SizeInput
+          basis={entry.size.basis}
+          sides={entry.size.sides}
+          hint={entry.size.hint}
+          value={entry.size.draft}
+          onChange={entry.setSizeDraft}
+          idPrefix={`${id}-size`}
+          error={entry.sizeError ?? undefined}
+        />
+      )}
+    </div>
+  );
+}
+
+/** What a line in the cart was answered, in a few words: "Full front, Gold". */
+const inCartText = (line: CartLine): string =>
+  [
+    cartLineDetail(line),
+    ...(line.form ?? []).flatMap((f) =>
+      pickedChoices(f, line.answers?.[f.fieldKey ?? ""]).map((c) => c.label)
+    ),
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+function AddonField({
+  a,
+  s,
   id,
 }: {
-  columns: PricingColumns;
-  value: string | undefined;
-  onChange: (value: string) => void;
+  a: AddonChoice;
+  s: ListingSelection;
   id: string;
 }) {
+  const locale = useLocale();
+  const name = a.addon.name ?? "Add-on";
+  const had = a.inCart.length > 0;
   return (
-    <div className="bb-field bb-column">
-      <label className="bb-label" htmlFor={id}>
-        {columns.by}
+    <div className="bb-addon" data-required={a.required ? "" : undefined}>
+      <label className="bb-check" htmlFor={id}>
+        <input
+          id={id}
+          className="bb-checkbox"
+          type="checkbox"
+          checked={a.chosen || had}
+          disabled={a.locked || had}
+          onChange={(e) => s.setAddonChosen(a.key, e.target.checked)}
+        />{" "}
+        {name}{" "}
+        <span className="bb-hint">
+          {priceText(a.price, { locale })}
+          {a.required ? " · required" : ""}
+        </span>
       </label>
-      <select
-        id={id}
-        className="bb-input bb-select"
-        value={value ?? ""}
-        onChange={(e) => onChange(e.target.value)}
-      >
-        {columns.values.map((v) => (
-          <option key={v.value} value={v.value}>
-            {v.value}
-          </option>
-        ))}
-      </select>
+      {had && (
+        <p className="bb-hint">
+          {[
+            "In your cart already",
+            a.inCart.map(inCartText).filter(Boolean).join("; "),
+          ]
+            .filter(Boolean)
+            .join(": ")}
+          . It goes on these too.
+        </p>
+      )}
+      {a.entries.map((entry, i) => (
+        <AddonEntryForm
+          key={entry.key}
+          a={a}
+          entry={entry}
+          index={i}
+          id={`${id}-${i}`}
+          uploads={s.uploads}
+        />
+      ))}
+      {a.repeatable && (a.chosen || had) && (
+        <button
+          type="button"
+          className="bb-button bb-button--secondary bb-addon__another"
+          onClick={a.addAnother}
+        >
+          Add another {name}
+        </button>
+      )}
     </div>
   );
 }
@@ -490,6 +681,8 @@ export function ListingDetail({
   const docs = listingDocuments(listing);
   const price = s.price;
   const headingId = `bb-listing-${listing.id}`;
+  const loneAddons = s.addons.filter((a) => !a.group);
+  const addonId = (a: AddonChoice) => `bb-addon-${listing.id}-${a.key}`;
 
   return (
     <article
@@ -558,29 +751,8 @@ export function ListingDetail({
             </p>
           )}
 
-          {s.optionNames.map((name) => (
-            <fieldset key={name} className="bb-options">
-              <legend className="bb-label">{name}</legend>
-              <div className="bb-options__values">
-                {(s.values[name] ?? []).map((value) => {
-                  const active = s.selected?.options?.[name] === value;
-                  const available = s.isAvailable(name, value);
-                  return (
-                    <button
-                      key={value}
-                      type="button"
-                      className="bb-option"
-                      aria-pressed={active}
-                      data-selected={active ? "" : undefined}
-                      data-unavailable={!available && !active ? "" : undefined}
-                      onClick={() => s.choose(name, value)}
-                    >
-                      {value}
-                    </button>
-                  );
-                })}
-              </div>
-            </fieldset>
+          {s.pickers.map((picker) => (
+            <OptionPickerField key={picker.name} picker={picker} s={s} />
           ))}
           {s.twins.length > 1 && (
             <fieldset className="bb-options">
@@ -608,56 +780,39 @@ export function ListingDetail({
             </fieldset>
           )}
 
-          {s.columns && (
-            <ColumnPicker
-              columns={s.columns}
-              value={s.column}
-              onChange={s.setColumn}
-              id={`bb-listing-column-${listing.id}`}
+          {s.asks.map((choice, i) => (
+            <RateChoicePicker
+              key={choice.name}
+              choice={choice}
+              value={s.rateChoices[choice.name]}
+              onChange={(v) => s.setRateChoice(choice.name, v)}
+              id={`bb-listing-ask-${listing.id}-${i}`}
             />
-          )}
+          ))}
 
-          {s.addons.length > 0 && (
+          {loneAddons.length > 0 && (
             <fieldset className="bb-addons">
               <legend className="bb-label">Add-ons</legend>
-              {s.addons.map((a) => {
-                const id = `bb-addon-${listing.id}-${a.key}`;
-                return (
-                  <div
-                    key={a.key}
-                    className="bb-addon"
-                    data-required={a.required ? "" : undefined}
-                  >
-                    <label className="bb-check" htmlFor={id}>
-                      <input
-                        id={id}
-                        className="bb-checkbox"
-                        type="checkbox"
-                        checked={a.chosen}
-                        disabled={a.required}
-                        onChange={(e) =>
-                          s.setAddonChosen(a.key, e.target.checked)
-                        }
-                      />{" "}
-                      {a.addon.name ?? "Add-on"}{" "}
-                      <span className="bb-hint">
-                        {priceText(a.price, { locale })}
-                        {a.required ? " · required" : ""}
-                      </span>
-                    </label>
-                    {a.chosen && a.columns && (
-                      <ColumnPicker
-                        columns={a.columns}
-                        value={a.column}
-                        onChange={(v) => s.setAddonColumn(a.key, v)}
-                        id={`${id}-column`}
-                      />
-                    )}
-                  </div>
-                );
-              })}
+              {loneAddons.map((a) => (
+                <AddonField key={a.key} a={a} s={s} id={addonId(a)} />
+              ))}
             </fieldset>
           )}
+          {s.addonGroups.map((group) => (
+            <fieldset
+              key={group.name}
+              className="bb-addons"
+              data-missing={group.missing ? "" : undefined}
+            >
+              <legend className="bb-label">
+                {group.name}{" "}
+                <span className="bb-hint">(choose at least one)</span>
+              </legend>
+              {group.addons.map((a) => (
+                <AddonField key={a.key} a={a} s={s} id={addonId(a)} />
+              ))}
+            </fieldset>
+          ))}
 
           {s.form.length > 0 && (
             <fieldset className="bb-listing__form">
@@ -670,13 +825,17 @@ export function ListingDetail({
                 onBusyChange={s.setUploading}
                 formKey={s.formKey}
                 idPrefix={`bb-listing-field-${listing.id}`}
+                price={s.forSale}
+                reusable={s.uploads}
               />
             </fieldset>
           )}
 
-          {s.bySize && s.basis && (
+          {s.sizeQuestion.offered && (
             <SizeInput
-              basis={s.basis}
+              basis={s.sizeQuestion.basis}
+              sides={s.sizeQuestion.sides}
+              hint={s.sizeQuestion.hint}
               value={s.sizeDraft}
               onChange={s.setSizeDraft}
               idPrefix={`bb-listing-size-${listing.id}`}

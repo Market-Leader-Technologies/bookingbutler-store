@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
@@ -32,7 +33,9 @@ import {
   type CurrencyCode,
   type FieldDrafts,
   type LineSize,
-  type PricingRate,
+  type LineToQuote,
+  type MissingAddon,
+  type RateChoices,
   type QuoteView,
   type ShippingOption,
   type ShippingOptions,
@@ -56,6 +59,8 @@ export interface UseCartResult {
   setQuantity(index: number, quantity: number): CartResult;
   setSize(index: number, size: LineSize | undefined): CartResult;
   setAnswers(index: number, answers: FieldDrafts): CartResult;
+  /** What the line's price asks, chosen again. */
+  setRateChoices(index: number, rateChoices: RateChoices): CartResult;
   remove(index: number): CartResult;
   clear(): CartResult;
   dispatch(action: CartAction): CartResult;
@@ -86,6 +91,7 @@ export function useCart(): UseCartResult {
       setQuantity: store.setQuantity,
       setSize: store.setSize,
       setAnswers: store.setAnswers,
+      setRateChoices: store.setRateChoices,
       remove: store.remove,
       clear: store.clear,
       dispatch: store.dispatch,
@@ -183,35 +189,29 @@ export function useCheckoutQuote({
   };
 }
 
-/** An add-on chosen on a listing page, for its quote. */
-export interface ListingQuoteAddon {
-  priceId: string;
-  rateColumn?: string;
-}
+/** An add-on chosen on a listing page, for its quote (a `CartLine` will do). */
+export type ListingQuoteAddon = LineToQuote;
 
 /**
  * The price of one line before it is in the cart: a listing's price at the
- * size, quantity and column chosen, with the add-ons chosen, as a quote of
+ * size, quantity and choices made, with the add-ons chosen, as a quote of
  * just those (no tax). `line` is the item (`unitAmountCents` each and
- * `amountCents` for all of them), `addonLines` each add-on's, and
- * `extraLines` the setup fees, all worked out by the server.
+ * `amountCents` for all of them), `addonLines` each add-on's (`parts` those
+ * of one priced apart, by line), and `extraLines` the setup fees, all worked
+ * out by the server. Nothing is asked while something the price needs (a
+ * size, a choice in `ask`) is missing.
  */
 export function useListingQuote({
   listingId,
   priceId,
   quantity,
-  rate,
-  size,
-  rateColumn,
   addons = [],
   enabled = true,
-}: {
+  ...line
+}: Omit<LineToQuote, "priceId"> & {
   listingId?: string;
   priceId?: string;
   quantity: number;
-  rate?: PricingRate;
-  size?: LineSize;
-  rateColumn?: string;
   addons?: ListingQuoteAddon[];
   enabled?: boolean;
 }): CartQuoteResult & {
@@ -226,25 +226,14 @@ export function useListingQuote({
     serverQuote
   );
   const ready = enabled && Boolean(listingId && priceId);
-  const sizeKey = JSON.stringify(size ?? null);
-  const addonsKey = JSON.stringify(addons);
+  const key = JSON.stringify([line, addons]);
   const cart = useMemo(
     () =>
       listingId && priceId
-        ? singleLineCart(
-            {
-              listingId,
-              priceId,
-              quantity,
-              ...(rate ? { rate } : {}),
-              ...(size ? { size } : {}),
-              ...(rateColumn ? { rateColumn } : {}),
-            },
-            addons
-          )
+        ? singleLineCart({ ...line, listingId, priceId, quantity }, addons)
         : EMPTY_CART,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [listingId, priceId, quantity, rate, sizeKey, rateColumn, addonsKey]
+    [listingId, priceId, quantity, key]
   );
   useEffect(() => {
     quoter.update(cart, { enabled: ready });
@@ -334,17 +323,25 @@ export function useCheckoutFeedback(): CheckoutFeedback & {
   return { ...value, set };
 }
 
+const NOTHING_TO_CHOOSE: MissingAddon[] = [];
+
 /**
- * An `ADDON_REQUIRED` refusal: the add-on should have been locked on. Read
- * the listings in the cart, add each required add-on missing, and so quote
- * again. Once per cart, so a listing that changed under it can't loop.
+ * An `ADDON_REQUIRED` refusal: read the listings in the cart and add each
+ * required add-on missing that asks nothing, and so quote again. Returns
+ * those only the shopper can choose (one of a group, or a print that asks
+ * for its artwork), to send them to the listing's page for. Once per cart,
+ * so a listing that changed under it can't loop.
  */
-export function useRequiredAddonRepair(failure: StoreFailure | null): void {
+export function useRequiredAddonRepair(
+  failure: StoreFailure | null
+): MissingAddon[] {
   const { client } = useStoreContext();
   const cart = useCart();
   const tried = useRef<string | null>(null);
+  const [toChoose, setToChoose] = useState<MissingAddon[]>(NOTHING_TO_CHOOSE);
+  const refused = failure?.kind === "addonRequired";
   useEffect(() => {
-    if (failure?.kind !== "addonRequired") return;
+    if (!refused) return;
     const key = JSON.stringify(cart.lines.map(cartLineKey));
     if (tried.current === key) return;
     tried.current = key;
@@ -353,21 +350,20 @@ export function useRequiredAddonRepair(failure: StoreFailure | null): void {
         cart.lines.filter((l) => !isAddonLine(l)).map((l) => l.listingId)
       ),
     ];
-    let cancelled = false;
     void Promise.all(ids.map((id) => client.getListing(id).catch(() => null)))
       .then((listings) => {
-        if (cancelled) return;
+        // The cart changed meanwhile: the next refusal is for that one.
+        if (tried.current !== key) return;
         const missing = missingRequiredAddons(
           cart.store.getSnapshot().lines,
           listings.filter((l) => l != null)
         );
-        if (missing.length) cart.addMany(missing);
+        setToChoose(missing.toChoose);
+        if (missing.lines.length) cart.addMany(missing.lines);
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [failure, cart, client]);
+  }, [refused, cart, client]);
+  return refused ? toChoose : NOTHING_TO_CHOOSE;
 }
 
 /** Money and numbers in the provider's locale. */

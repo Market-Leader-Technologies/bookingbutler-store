@@ -2,7 +2,9 @@ import {
   cartLineName,
   checkoutLines,
   quoteExtraLines,
+  quotedAmounts,
   quotedLines,
+  quotedParts,
   quoteRequest,
   shippingQuoteAddress,
   type Cart,
@@ -86,6 +88,18 @@ export interface QuoteView extends QuoterState {
    */
   lines: (QuoteLine | undefined)[];
   /**
+   * What each cart line comes to, the amount to show in its row: an add-on
+   * priced apart on some of the items has all its parts in it. Undefined
+   * where `lines` is.
+   */
+  amounts: (number | undefined)[];
+  /**
+   * By cart line, the parts of an add-on priced apart on some of the items
+   * (its own line first), each with its quantity, `pricing.choices` and
+   * amount; empty for a line charged in one. Draw them all in that row.
+   */
+  parts: QuoteLine[][];
+  /**
    * The quote's rows the cart doesn't have: setup fees (`kind: "setup"`,
    * `name` "<name> setup"), only while the quote is for the cart as it is.
    */
@@ -138,6 +152,14 @@ export function quoteView(
       answer && enabled
         ? quotedLines(answer.sent, answer.data.lines, cart.lines)
         : cart.lines.map(() => undefined),
+    amounts:
+      answer && enabled
+        ? quotedAmounts(answer.sent, answer.data.lines, cart.lines)
+        : cart.lines.map(() => undefined),
+    parts:
+      answer && enabled
+        ? quotedParts(answer.sent, answer.data.lines, cart.lines)
+        : cart.lines.map(() => []),
     extraLines: quoteExtraLines(quote, cart.lines.length),
     subtotalCents: quote?.subtotalCents,
     held:
@@ -198,7 +220,8 @@ export interface Quoter {
  * step (`checkout: { shipping, includeTax: true }`, with `reuseAnswers`),
  * so a goods-only answer can never stand in for the taxed one.
  *
- * Nothing is sent for an empty cart, or while a line by size has no size.
+ * Nothing is sent for an empty cart, or while a line waits for its size or
+ * for what its price asks.
  */
 export function createQuoter({
   client,
@@ -302,7 +325,7 @@ export function createQuoter({
         sizeErrors: undefined,
         retrying: false,
         // Nothing asked is nothing confirmed: a line waiting for its size
-        // keeps a failure standing until a quote succeeds. Only an ended
+        // or a choice keeps a failure standing until a quote succeeds. Only an ended
         // cart (empty, or no longer quoting) starts over.
         ...(!enabled || cart.lines.length === 0 ? { failed: false } : {}),
       });
@@ -570,13 +593,29 @@ export function createShippingQuoter({
   };
 }
 
-/** A one-line cart for quoting a listing's price at a size, before it is added. */
+/** A line as `singleLineCart` takes it: its ids, and whatever prices it. */
+export type LineToQuote = Pick<CartLine, "priceId"> &
+  Partial<
+    Pick<
+      CartLine,
+      | "rate"
+      | "sizeBasis"
+      | "sizeUnit"
+      | "size"
+      | "ask"
+      | "rateChoices"
+      | "form"
+      | "answers"
+      | "fields"
+      | "maxSize"
+    >
+  >;
+
+/** A one-line cart for quoting a listing's price as chosen, before it is added. */
 export function singleLineCart(
-  line: Pick<CartLine, "listingId" | "priceId" | "quantity"> &
-    Partial<Pick<CartLine, "rate" | "size" | "rateColumn">>,
+  line: LineToQuote & Pick<CartLine, "listingId" | "quantity">,
   /** The add-ons chosen with it, priced with it as the cart would price them. */
-  addons: (Pick<CartLine, "priceId"> &
-    Partial<Pick<CartLine, "rateColumn" | "rate">>)[] = []
+  addons: LineToQuote[] = []
 ): Cart {
   const blank = {
     name: "",
@@ -586,10 +625,10 @@ export function singleLineCart(
   } as const;
   return {
     lines: [
-      { ...blank, ...line },
+      { ...line, ...blank },
       ...addons.map((addon) => ({
-        ...blank,
         ...addon,
+        ...blank,
         listingId: line.listingId,
         quantity: 1,
         kind: "addon" as const,

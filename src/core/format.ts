@@ -76,9 +76,33 @@ export function defaultUnitForBasis(
   return basis === "weight" ? "lb" : "ft";
 }
 
-/** True when a price is charged by a measure, so a line needs a size. */
+/**
+ * True when a rate charges by a measure. Not the way to ask whether a line
+ * needs a size (`sizeNeeded`): a price by quantity can need one too.
+ */
 export const isBySize = (rate?: PricingRate | null): boolean =>
   !!rate && rate.basis !== "quantity";
+
+/** A price, or a cart line at it, as far as a size goes. */
+export type SizedPrice = Pick<Price, "rate" | "sizeBasis" | "sizeUnit">;
+
+/**
+ * What a line at this price must be measured by, and the unit to start in;
+ * undefined when it needs no size. The price says so (`sizeBasis`), whether
+ * it is charged by size or worked out from materials cut to each size. Only
+ * a cart line kept from before prices said it is read off its rate.
+ */
+export function sizeNeeded(
+  price: SizedPrice | undefined
+): { basis: PricingBasis; unit: PricingUnit } | undefined {
+  const basis = price?.sizeBasis ?? price?.rate?.basis;
+  if (!basis || basis === "quantity") return undefined;
+  const unit =
+    price?.sizeUnit ??
+    (price?.rate?.basis === basis ? price.rate.unit : undefined) ??
+    defaultUnitForBasis(basis)!;
+  return { basis, unit };
+}
 
 /** "sq ft", "cu yd", "ft", "lb"; empty for a count. */
 export function measureUnitLabel(
@@ -116,7 +140,7 @@ export function formatTier(
 
 /**
  * Whether a rate's tiers carry amounts to draw as a price table. A price
- * worked out from cost, or in columns, carries none: show its `fromCents`
+ * worked out from cost, or that depends on more than the quantity, carries none: show its `fromCents`
  * and let the quote say the rest.
  */
 export const rateHasAmounts = (rate?: PricingRate | null): boolean =>
@@ -125,12 +149,27 @@ export const rateHasAmounts = (rate?: PricingRate | null): boolean =>
   (rate.tiers ?? []).length > 0 &&
   rate.tiers.every((t) => t.unitAmountCents != null);
 
-/** "Minimum 12" for a rate with a minimum quantity (the listing's items together). */
+/** "Minimum 12 pieces" for a rate with a minimum quantity (the listing's items together). */
 export function minQuantityText(
   rate?: Pick<PricingRate, "minQuantity"> | null
 ): string | undefined {
   return rate?.minQuantity && rate.minQuantity > 1
-    ? `Minimum ${rate.minQuantity}`
+    ? `Minimum ${rate.minQuantity} pieces`
+    : undefined;
+}
+
+/**
+ * "Charged as at least 4 sq in" for a price by size with a least size per
+ * piece. A smaller piece is sold all the same: never refuse one for it, or
+ * change the size typed.
+ */
+export function minItemMeasureText(
+  rate?: Pick<PricingRate, "minItemMeasure" | "basis" | "unit"> | null,
+  options: FormatOptions = {}
+): string | undefined {
+  const unit = measureUnitLabel(rate?.basis, rate?.unit);
+  return rate?.minItemMeasure && unit
+    ? `Charged as at least ${num(rate.minItemMeasure, options.locale)} ${unit}`
     : undefined;
 }
 
@@ -187,7 +226,9 @@ export function formatSize(
 
 /**
  * "96 sq ft at $7.50", from a quote line's `pricing`: the tier the server
- * says the line reached. "Minimum charge" when the rate's minimum set it.
+ * says the line reached. "Minimum charge" when the rate's minimum set it;
+ * "40 sq in at $0.25, minimum size" when each piece is smaller than the least
+ * it is charged as.
  */
 export function formatLinePricing(
   pricing?: LinePricing | null,
@@ -199,15 +240,19 @@ export function formatLinePricing(
   const unit = measureUnitLabel(pricing.basis, pricing.unit);
   const units = pricing.units != null ? num(pricing.units, options.locale) : "";
   const tier = pricing.tier;
-  const at = tier
-    ? `${formatMoney(tier.unitAmountCents ?? 0, currency, options)}${
-        tier.perUnits && tier.perUnits !== 1
-          ? ` / ${num(tier.perUnits, options.locale)}${unit ? ` ${unit}` : ""}`
-          : ""
-      }`
-    : "";
+  // A tier whose figure is withheld (worked out from cost) says none.
+  const at =
+    tier?.unitAmountCents != null
+      ? `${formatMoney(tier.unitAmountCents, currency, options)}${
+          tier.perUnits && tier.perUnits !== 1
+            ? ` / ${num(tier.perUnits, options.locale)}${unit ? ` ${unit}` : ""}`
+            : ""
+        }`
+      : "";
   const what = unit ? `${units} ${unit}` : units ? `${units} ea` : "";
-  return [what, at].filter(Boolean).join(" at ");
+  const text = [what, at].filter(Boolean).join(" at ");
+  if (!pricing.minItemMeasureApplied) return text;
+  return text ? `${text}, minimum size` : "Minimum size";
 }
 
 // ─── Prices ──────────────────────────────────────────────────────────────────
@@ -229,19 +274,26 @@ export const cadenceLabel = (cadence?: BillingCadence | null): string =>
  * rate itself ("$9.00 / sq ft", "from $12.00 each, $45.00 minimum"). A
  * rate's `unitAmountCents` is only its first tier's and is never shown alone.
  *
- * A price the server works out (a pricing matrix, a cost, columns) carries
+ * A price the server works out (a pricing matrix, a cost) carries
  * 0 in `unitAmountCents`, which does not mean free: it says "from $9.40"
- * from `fromCents`, or "Price on quote" when even that needs a size.
+ * from `fromCents`. By size that is for one unit of measure ("from $0.25 /
+ * sq in"), or for one piece of the least size when there is one ("from
+ * $1.00"). "Priced by size" when nothing can be said without a size.
  */
 export function priceText(
-  price: Pick<Price, "rate" | "unitAmountCents" | "currency" | "fromCents">,
+  price: SizedPrice & Pick<Price, "unitAmountCents" | "currency" | "fromCents">,
   options: FormatOptions = {}
 ): string {
   const currency = price.currency ?? "USD";
   if (price.rate && rateHasAmounts(price.rate))
     return formatRate(price.rate, currency, options);
-  if (price.fromCents != null && (price.rate || !price.unitAmountCents))
-    return `from ${formatMoney(price.fromCents, currency, options)}`;
+  if (price.fromCents != null && (price.rate || !price.unitAmountCents)) {
+    const unit = price.rate?.minItemMeasure
+      ? ""
+      : measureUnitLabel(price.rate?.basis, price.rate?.unit);
+    return `from ${formatMoney(price.fromCents, currency, options)}${unit && ` / ${unit}`}`;
+  }
+  if (sizeNeeded(price)) return "Priced by size";
   if (price.rate) return "Price on quote";
   return formatMoney(price.unitAmountCents, currency, options);
 }

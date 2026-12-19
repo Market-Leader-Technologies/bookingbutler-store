@@ -59,7 +59,7 @@ describe("cart rules", () => {
     expect(cart.lines).toHaveLength(4);
   });
 
-  it("refuses a quantity past the cap, a 51st line and a second currency", () => {
+  it("refuses a quantity past the cap, a 101st line and a second currency", () => {
     const full = applyCartAction(EMPTY_CART, {
       type: "add",
       line: line({ quantity: MAX_LINE_QUANTITY }),

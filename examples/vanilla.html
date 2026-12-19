@@ -12,10 +12,14 @@
       /examples/vanilla.html?store=<storeId>&api=<API origin>
 
       On a real site, import from a CDN after publishing:
-        import { … } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.2.0/dist/index.js";
+        import { … } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.3.0/dist/index.js";
 
       Every figure on this page comes from the server (POST /quote). The
       page never multiplies a price or adds a subtotal up.
+
+      Kept small: it draws options (swatches too) and what a price asks, but
+      not line forms (file uploads) or add-ons. <ListingDetail> in the React
+      kit draws those; `addonLine` and `validateAnswers` are the core's part.
     -->
     <style>
       :root {
@@ -145,6 +149,14 @@
         flex-wrap: wrap;
         gap: 8px;
       }
+      .swatch {
+        display: block;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        border: 1px solid #8a887f; /* so white shows */
+        object-fit: cover;
+      }
       .opt[aria-pressed="true"] {
         border-color: var(--accent);
         box-shadow: inset 0 0 0 1px var(--accent);
@@ -236,6 +248,7 @@
         <h2 id="dName" style="margin: 0"></h2>
         <p id="dPrice" style="margin: 0; font-weight: 600"></p>
         <div id="dOpts"></div>
+        <div id="dAsks"></div>
         <div id="dSize" class="row" hidden>
           <label
             >How many sq ft?
@@ -245,6 +258,7 @@
             >Unit
             <select id="sizeUnit"></select
           ></label>
+          <span id="sizeHint" class="muted"></span>
         </div>
         <p id="dQuote" class="muted" role="status" style="margin: 0"></p>
         <div class="row">
@@ -332,14 +346,20 @@
         cardPriceText,
         priceText,
         formatMoney,
-        isBySize,
+        sizeNeeded,
+        minItemMeasureText,
         unitsForBasis,
         measureUnitLabel,
-        defaultUnitForBasis,
         buyablePrice,
         lineFromListing,
         pickOption,
-        optionValues,
+        optionPickers,
+        rateChoicesFor,
+        defaultRateChoices,
+        cartLineDetail,
+        isAddonLine,
+        lineNeedsChoice,
+        quotedPartLabel,
         sizeFromDraft,
         emptySizeDraft,
         refusalMessage,
@@ -447,6 +467,7 @@
           listing,
           selection: { ...(first?.options ?? {}) },
           size: emptySizeDraft("ft"),
+          choices: {},
         };
         $("detail").hidden = false;
         $("dName").textContent = listing.name ?? "";
@@ -460,37 +481,66 @@
         current.option = option;
         current.price = price;
         $("dPrice").textContent = price ? priceText(price) : "Unavailable";
-        const values = optionValues(
-          listing.optionNames ?? [],
-          listing.options ?? []
-        );
-        $("dOpts").innerHTML = (listing.optionNames ?? [])
-          .map(
-            (name) => `
-          <fieldset style="border:0;padding:0;margin:0 0 8px"><legend style="font-weight:600;font-size:14px">${esc(name)}</legend>
-          <div class="opts">${values[name].map((v) => `<button type="button" class="btn opt" data-name="${esc(name)}" data-value="${esc(v)}" aria-pressed="${option?.options?.[name] === v}">${esc(v)}</button>`).join("")}</div></fieldset>`
-          )
+        // In the listing's own order. Swatches where a value has a colour
+        // (never by the option's name); one without shows its picture.
+        $("dOpts").innerHTML = optionPickers(listing)
+          .map(({ name, swatches, values }) => {
+            const chosen = option?.options?.[name];
+            const inside = (v) =>
+              v.colorHex
+                ? `<span class="swatch" style="background:${esc(v.colorHex)}"></span>`
+                : v.imageUrl
+                  ? `<img class="swatch" src="${esc(v.imageUrl)}" alt="">`
+                  : esc(v.value);
+            return `
+          <fieldset style="border:0;padding:0;margin:0 0 8px"><legend style="font-weight:600;font-size:14px">${esc(name)}${swatches && chosen ? `: ${esc(chosen)}` : ""}</legend>
+          <div class="opts">${values.map((v) => `<button type="button" class="btn opt" data-name="${esc(name)}" data-value="${esc(v.value)}" aria-label="${esc(v.value)}" title="${esc(v.value)}" aria-pressed="${chosen === v.value}">${inside(v)}</button>`).join("")}</div></fieldset>`;
+          })
           .join("");
-        const rate = price?.rate;
-        const bySize = isBySize(rate);
-        $("dSize").hidden = !bySize;
-        if (bySize) {
-          const units = unitsForBasis(rate.basis);
+        // What else the price asks ("Ink colours"), from the chosen option's
+        // own price: a picker each, with a text field where any value goes.
+        const asks = rateChoicesFor(price);
+        const start = defaultRateChoices(price);
+        current.choices = Object.fromEntries(
+          asks.map(({ name, values, other }) => {
+            const had = current.choices[name];
+            return [
+              name,
+              had && (other || values.includes(had))
+                ? had
+                : (start[name] ?? ""),
+            ];
+          })
+        );
+        $("dAsks").innerHTML = asks
+          .map(({ name, values, other }, i) => {
+            const v = current.choices[name];
+            return `<label style="display:block;margin:0 0 8px">${esc(name)} ${
+              other
+                ? `<input data-ask="${esc(name)}" list="ask-${i}" value="${esc(v)}"><datalist id="ask-${i}">${values.map((o) => `<option value="${esc(o)}">`).join("")}</datalist>`
+                : `<select data-ask="${esc(name)}">${values.map((o) => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>`
+            }</label>`;
+          })
+          .join("");
+        // The price says whether a line needs a size, whatever its rate is by.
+        const sized = sizeNeeded(price);
+        $("dSize").hidden = !sized;
+        if (sized) {
+          const units = unitsForBasis(sized.basis);
           if (!units.includes(current.size.unit))
-            current.size = emptySizeDraft(
-              rate.unit ?? defaultUnitForBasis(rate.basis)
-            );
+            current.size = emptySizeDraft(sized.unit);
           $("sizeUnit").innerHTML = units
             .map(
               (u) =>
-                `<option value="${u}" ${u === current.size.unit ? "selected" : ""}>${esc(measureUnitLabel(rate.basis, u) || u)}</option>`
+                `<option value="${u}" ${u === current.size.unit ? "selected" : ""}>${esc(measureUnitLabel(sized.basis, u) || u)}</option>`
             )
             .join("");
           $("sizeAmount").value = current.size.amount; // a half-typed "4." stays as typed
           $("sizeAmount").previousSibling.textContent =
-            rate.basis === "length"
+            sized.basis === "length"
               ? "Length "
-              : `How many ${measureUnitLabel(rate.basis, current.size.unit)}? `;
+              : `How many ${measureUnitLabel(sized.basis, current.size.unit)}? `;
+          $("sizeHint").textContent = minItemMeasureText(price.rate) ?? "";
         }
         quoteListing();
       }
@@ -507,6 +557,12 @@
         };
         renderDetail();
       });
+      $("dAsks").addEventListener("input", (e) => {
+        const name = e.target.dataset.ask;
+        if (!name) return;
+        current.choices = { ...current.choices, [name]: e.target.value };
+        quoteListing();
+      });
       $("sizeAmount").addEventListener("input", (e) => {
         current.size = { ...current.size, amount: e.target.value };
         quoteListing();
@@ -521,13 +577,25 @@
         return Number.isInteger(n) && n >= 1 && n <= 999 ? n : null;
       };
       const typedSize = () =>
-        current.price?.rate && isBySize(current.price.rate)
-          ? sizeFromDraft(current.size, current.price.rate.basis)
+        sizeNeeded(current.price)
+          ? sizeFromDraft(current.size, sizeNeeded(current.price).basis)
           : undefined;
+
+      const currentLine = () => {
+        const size = typedSize();
+        return lineFromListing({
+          listing: current.listing,
+          option: current.option,
+          price: current.price,
+          quantity: qty(),
+          rateChoices: current.choices,
+          ...(size ? { size } : {}),
+        });
+      };
 
       // A price with a rate is the server's to work out: a one-line quote.
       function quoteListing() {
-        const { listing, price } = current;
+        const { price } = current;
         const rate = price?.rate;
         if (!rate || !qty()) {
           lineQuote.update({ lines: [] });
@@ -535,20 +603,18 @@
           return;
         }
         const size = typedSize();
-        if (isBySize(rate) && !size) {
+        if (sizeNeeded(price) && !size) {
           lineQuote.update({ lines: [] });
           $("dQuote").textContent = "Enter the size to see the price.";
           return;
         }
-        lineQuote.update(
-          singleLineCart({
-            listingId: listing.id,
-            priceId: price.id,
-            quantity: qty(),
-            rate,
-            ...(size ? { size } : {}),
-          })
-        );
+        const line = currentLine();
+        if (lineNeedsChoice(line)) {
+          lineQuote.update({ lines: [] });
+          $("dQuote").textContent = "Make every choice to see the price.";
+          return;
+        }
+        lineQuote.update(singleLineCart(line));
       }
       lineQuote.subscribe(() => {
         const v = lineQuote.view();
@@ -562,20 +628,16 @@
       });
 
       $("addBtn").addEventListener("click", () => {
-        const { listing, option, price } = current;
+        const { price } = current;
         if (!price)
           return show($("addMsg"), "This can't be bought online here.");
         if (!qty()) return show($("addMsg"), "Enter a quantity from 1 to 999.");
         const size = typedSize();
-        if (isBySize(price.rate) && !size)
+        if (sizeNeeded(price) && !size)
           return show($("addMsg"), "Enter the size you need.");
-        const line = lineFromListing({
-          listing,
-          option,
-          price,
-          quantity: qty(),
-          ...(size ? { size } : {}),
-        });
+        const line = currentLine();
+        if (lineNeedsChoice(line))
+          return show($("addMsg"), "Make every choice first.");
         const result = cart.add(line);
         show(
           $("addMsg"),
@@ -646,15 +708,39 @@
         $("lines").innerHTML =
           c.lines
             .map((l, i) => {
-              const q = v.lines[i];
-              return `<div class="line"><strong>${esc(l.name)}</strong>${l.optionLabel ? `<span class="muted">${esc(l.optionLabel)}</span>` : ""}
-            <div class="row" style="align-items:center"><span>Qty</span>
+              return `<div class="line"><strong>${esc(l.name)}</strong>${cartLineDetail(l) ? `<span class="muted">${esc(cartLineDetail(l))}</span>` : ""}
+            <div class="row" style="align-items:center">${
+              isAddonLine(l)
+                ? "" // charged for the listing's items: no quantity of its own
+                : `<span>Qty</span>
               <button class="btn" type="button" data-dec="${i}" aria-label="One fewer ${esc(l.name)}">−</button>${l.quantity}
-              <button class="btn" type="button" data-inc="${i}" aria-label="One more ${esc(l.name)}">+</button>
+              <button class="btn" type="button" data-inc="${i}" aria-label="One more ${esc(l.name)}">+</button>`
+            }
               <button class="btn" type="button" data-rm="${i}">Remove</button>
-              <span style="margin-left:auto">${q?.amountCents != null ? esc(formatMoney(q.amountCents, l.currency)) : v.failed ? "—" : "…"}</span></div></div>`;
+              <span style="margin-left:auto">${
+                v.amounts[i] != null
+                  ? esc(formatMoney(v.amounts[i], l.currency))
+                  : v.failed
+                    ? "—"
+                    : "…"
+              }${
+                // An add-on charged apart on some of the items: each part.
+                v.parts[i]
+                  .map(
+                    (p) =>
+                      `<br><span class="muted">${esc(`${p.quantity} on ${quotedPartLabel(p, v.parts[i])}: ${formatMoney(p.amountCents, l.currency)}`)}</span>`
+                  )
+                  .join("")
+              }</span></div></div>`;
             })
-            .join("") || `<p class="muted">Your cart is empty.</p>`;
+            .join("") +
+            // Setup fees: rows the quote adds.
+            v.extraLines
+              .map(
+                (x) =>
+                  `<div class="line"><div class="row"><span>${esc(x.name)}</span><span style="margin-left:auto">${esc(formatMoney(x.amountCents, v.quote.currency))}</span></div></div>`
+              )
+              .join("") || `<p class="muted">Your cart is empty.</p>`;
         $("subtotal").textContent =
           v.subtotalCents != null
             ? formatMoney(v.subtotalCents, v.quote.currency)
@@ -745,6 +831,7 @@
       cart.subscribe(refresh);
       refresh();
 
+      let lastOrder = null; // the last checkout made on this page
       $("checkout").addEventListener("submit", async (e) => {
         e.preventDefault();
         const name = $("name").value.trim(),
@@ -762,15 +849,26 @@
         show($("coErr"), "");
         $("coBtn").disabled = true;
         try {
-          // Lines are {listingId, priceId, quantity, size?, rateColumn?,
+          // Lines are {listingId, priceId, quantity, size?, rateChoices?,
           // fields?}: never amounts. cartToken ties the order to the stored
           // cart; the cart is not cleared (the server empties it once paid).
           await cart.flush();
-          const order = await client.checkout(
-            checkoutRequest(cart.getSnapshot(), { name, email }, d.shipping, {
-              cartToken: cart.token(),
-            })
+          const cartToken = cart.token();
+          const body = checkoutRequest(
+            cart.getSnapshot(),
+            { name, email },
+            d.shipping,
+            { cartToken }
           );
+          // With a token the server closes the cart's earlier checkouts.
+          // Without one it can't: an unchanged cart goes back to its pay
+          // page, so it isn't paid for twice.
+          const key = JSON.stringify(body);
+          const order =
+            !cartToken && lastOrder?.key === key
+              ? lastOrder.order
+              : await client.checkout(body);
+          lastOrder = { key, order };
           redirectToCheckout(order.checkoutUrl);
         } catch (err) {
           const f = classifyError(err, {

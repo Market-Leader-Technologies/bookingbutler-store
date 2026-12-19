@@ -7,7 +7,7 @@
  *
  * The rule throughout: the SDK does no money arithmetic. Every price,
  * deposit, subtotal, shipping charge, tax and total shown comes from
- * `POST /quote` (or the order), never from multiplying or adding here.
+ * `POST /quote` (or the order), never from working it out here.
  */
 export * from "./core/types";
 export * from "./core/client";
@@ -18,6 +18,7 @@ export * from "./core/quoter";
 export * from "./core/fieldAnswers";
 export * from "./core/format";
 export * from "./core/size";
+export * from "./core/rateChoices";
 export * from "./core/listing";
 export * from "./core/uploads";
 export * from "./core/checkout";

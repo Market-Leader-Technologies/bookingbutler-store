@@ -20,16 +20,23 @@ export type ListingFile = S["handlers.PublicFileResponse"];
 export type Price = S["handlers.PublicPriceResponse"];
 /** An add-on a shopper can take with a listing's items (a print). */
 export type ListingAddon = S["handlers.PublicListingAddonResponse"];
-/** A rate's second dimension: the option that picks the column, and its values. */
+/** What a rate depends on besides the quantity (`axes`), and the combinations priced (`values`). */
 export type PricingColumns = S["handlers.PricingColumns"];
 export type PricingColumn = S["handlers.PricingColumn"];
+export type PricingAxis = S["handlers.PricingAxis"];
+/** A charge for some of what a line chose (a metallic ink), on top of its price. */
+export type PricingExtra = S["handlers.PricingExtra"];
+/** Where a quoted line is on one thing its price depends on. */
+export type PricingChoice = S["handlers.PricingChoice"];
+/** What one of a listing's `optionNames` may be, in the order to draw it. */
+export type ListingOptionDetail = S["handlers.PublicListingOptionDetail"];
 export type PricingRate = S["handlers.PricingRate"];
 export type PricingTier = S["handlers.PricingTier"];
 export type LinePricing = S["handlers.LinePricing"];
 export type LineSize = S["LineSize"];
 export type Deposit = S["handlers.ListingDepositBody"];
 export type FormField = S["handlers.PublicFormFieldResponse"];
-export type FieldChoice = S["models.CustomFieldChoice"];
+export type FieldChoice = S["handlers.PublicFormChoiceResponse"];
 
 export type CheckoutLineRequest = S["handlers.PublicCheckoutLineRequest"];
 export type CheckoutRequest = S["handlers.PublicCheckoutRequest"];

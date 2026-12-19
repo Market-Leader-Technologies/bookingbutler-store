@@ -131,3 +131,157 @@ export function stubFetch(routes: Record<string, Handler>) {
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * A shirt in colours and sizes, with two prints of which one must be taken.
+ * The screen print asks its artwork, place and inks (the inks answer its
+ * price) and costs more on dark shirts; the embroidery asks its stitches.
+ */
+export const shirt: Listing = {
+  id: "shirt",
+  name: "Shirt",
+  currency: "USD",
+  optionNames: ["Shade", "Size"],
+  optionDetails: [
+    {
+      name: "Shade",
+      values: [
+        { value: "White", colorHex: "#FFFFFF" },
+        { value: "Heather" },
+        { value: "Navy", colorHex: "#1B2A41" },
+      ],
+    },
+    { name: "Size", values: [{ value: "S" }, { value: "L" }] },
+  ],
+  options: [
+    ["Navy", "L"],
+    ["Navy", "S"],
+    ["White", "S"],
+    ["Heather", "S"],
+  ].map(([Shade, Size]) => ({
+    id: `${Shade}-${Size}`,
+    options: { Shade: Shade!, Size: Size! },
+    ...(Shade === "Heather"
+      ? { thumbnail: { url: "https://img.test/heather.png" } }
+      : {}),
+    prices: [
+      {
+        id: `price-${Shade}-${Size}`,
+        currency: "USD" as const,
+        unitAmountCents: 1000,
+      },
+    ],
+  })),
+  addons: [
+    {
+      productId: "screen",
+      name: "Screen print",
+      requiredGroup: "Print method",
+      maxSize: { width: 14, height: 18, unit: "in" },
+      fields: [
+        {
+          fieldKey: "artwork",
+          name: "Artwork",
+          type: "file",
+          required: true,
+        },
+        {
+          fieldKey: "placement",
+          name: "Placement",
+          type: "single_select",
+          required: true,
+          choices: [
+            {
+              key: "front",
+              label: "Full front",
+              maxSize: { width: 12, height: 15, unit: "in" },
+              defaultSize: { width: 11, height: 13, unit: "in" },
+            },
+            {
+              key: "chest",
+              label: "Left chest",
+              maxSize: { width: 5, height: 5, unit: "in" },
+              defaultSize: { width: 4, unit: "in" },
+            },
+          ],
+        },
+        {
+          fieldKey: "inks",
+          name: "Inks",
+          type: "multi_select",
+          rateChoice: "Ink colours",
+          attribute: "Ink",
+          choices: [
+            {
+              key: "cardinal",
+              label: "Cardinal",
+              colorHex: "#8C1515",
+              code: "PMS 186 C",
+            },
+            { key: "gold", label: "Gold", colorHex: "#C99700" },
+          ],
+        },
+      ],
+      prices: [
+        {
+          id: "price-screen",
+          kind: "addon",
+          currency: "USD",
+          unitAmountCents: 0,
+          fromCents: 200,
+          ask: ["Ink colours"],
+          rate: {
+            basis: "quantity",
+            tiers: [{ start: 1 }],
+            columns: {
+              axes: [
+                {
+                  name: "Shade",
+                  groups: [{ name: "Darks", values: ["Navy", "Black"] }],
+                },
+                { name: "Ink colours" },
+              ],
+              values: [
+                { at: ["Darks", "1"] },
+                { at: ["Darks", "2"] },
+                { at: ["*", "1"] },
+                { at: ["*", "2"] },
+              ],
+            },
+            extras: [
+              {
+                name: "Metallic ink",
+                attribute: "Ink",
+                values: ["Gold"],
+                unitAmountCents: 50,
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      productId: "embroidery",
+      name: "Embroidery",
+      requiredGroup: "Print method",
+      prices: [
+        {
+          id: "price-emb",
+          kind: "addon",
+          currency: "USD",
+          unitAmountCents: 0,
+          fromCents: 400,
+          ask: ["Stitches"],
+          rate: {
+            basis: "quantity",
+            tiers: [{ start: 1 }],
+            columns: {
+              axes: [{ name: "Stitches" }],
+              values: [{ at: ["5000"] }, { at: ["*"] }],
+            },
+          },
+        },
+      ],
+    },
+  ],
+};

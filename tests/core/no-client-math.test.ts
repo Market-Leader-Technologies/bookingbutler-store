@@ -6,6 +6,9 @@ import { describe, expect, it } from "vitest";
  * A tripwire for the rule the SDK is built on: no money arithmetic on the
  * client. Every figure comes from POST /quote. If this fails, the new code
  * is working out a price; take the figure from the quote instead.
+ *
+ * The one exception is `quotedAmounts`, which adds the quoted parts of a
+ * split add-on for its row. No other sum belongs here.
  */
 const SRC = join(__dirname, "../../src");
 const files = (dir: string): string[] =>

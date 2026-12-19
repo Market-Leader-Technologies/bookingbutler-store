@@ -38,20 +38,21 @@ You need one value from BookingButler, and optionally a second:
 
 Every price, deposit, subtotal, shipping charge, tax and total the shopper
 sees comes from `POST /public/stores/{storeId}/quote`, which runs the
-checkout's own code. The SDK never multiplies a unit price by a quantity,
-never adds lines up and never works out a deposit or tax. A price with a rate
-(by size, in tiers, with a minimum) or a listing that takes a deposit would
-come out wrong the moment a page did.
+checkout's own code. The SDK never multiplies a unit price by a quantity and
+never works out a deposit, tax or total. A price with a rate (by size, in
+tiers, with a minimum) or a listing that takes a deposit would come out wrong
+the moment a page did. Its one sum is the row of a print charged in parts,
+which adds the parts' quoted amounts (`view.amounts`).
 
 What this means for your code:
 
-- Show `quote.lines[i].amountCents`, `quote.subtotalCents`, `quote.totalCents`,
-  `quote.dueNowCents`. Never `unitAmountCents * quantity`.
+- Show `view.amounts[i]` for a cart line (its quoted amount, parts included),
+  `quote.subtotalCents`, `quote.totalCents`, `quote.dueNowCents`. Never `unitAmountCents * quantity`.
 - **The server prices the cart as a whole.** The lines of one listing count
   together for quantity breaks (six S and six 2XL are priced as 12), an
   add-on is charged for the listing's items, and setup fees come back as
   lines of their own after the cart's (`kind: "setup"`). `quote.lines[i]`
-  answers the cart's i-th line up to `cart.lines.length`; draw the rest as
+  answers the cart's i-th line up to `cart.lines.length`; draw the fees as
   rows of their own (`view.extraLines`). After any change, redraw every line
   of that listing from the new quote (`quoteView` drops them all meanwhile).
 - **`unitAmountCents` on a price can be 0 and not mean free** (a price on a
@@ -74,7 +75,7 @@ What this means for your code:
   not one per pause. Never ask again for a request already answered
   (`createQuoter({ reuseAnswers: true })`). `useCheckout` and `<Checkout>` do
   all of this.
-- Checkout lines are `{ listingId, priceId, quantity, size?, rateColumn?,
+- Checkout lines are `{ listingId, priceId, quantity, size?, rateChoices?,
 fields? }`. Never product ids or amounts. `checkoutRequest()` builds them.
 
 The test suite has a tripwire (`tests/core/no-client-math.test.ts`) that fails
@@ -212,20 +213,20 @@ export function MiniShop() {
 }
 ```
 
-| Hook                                    | Gives                                                                                                      |
-| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `useStore()`                            | the store (name, description, categories, tags, `closed`)                                                  |
-| `useListings(params, opts)`             | a page of listings (`q`, `categoryId`, `tagId`, `limit`), `loadMore`, `hasMore`                            |
-| `useListing(id)`                        | one listing with options, prices and its form; `notFound` on 404                                           |
-| `useListingSelection(listing)`          | option choice, size draft, quantity, answers, uploads, `add()`: everything `ListingDetail` draws           |
-| `useListingQuote({...})`                | the server's price for one line (and its add-ons) at a size, quantity and column, before it is in the cart |
-| `useCart()`                             | the cart and `add / addMany / setQuantity / setSize / setAnswers / remove / clear`                         |
-| `useCartQuote()`                        | the goods quote: per-line `amountCents`, `subtotalCents`, due today (one request per page)                 |
-| `useShippingOptions({address})`         | delivery options for the cart and address (debounced)                                                      |
-| `useCheckoutQuote({shipping, enabled})` | the taxed quote; pass `enabled: false` until delivery is chosen                                            |
-| `useCheckout()`                         | the whole checkout: contact, address, method, both quotes, validation, `submit()`                          |
-| `useReceiptDownload({token, order?})`   | an order's receipt: `available`, `downloading`, `error`, `download()`                                      |
-| `useStoreClient()`                      | the raw typed client                                                                                       |
+| Hook                                    | Gives                                                                                                                           |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `useStore()`                            | the store (name, description, categories, tags, `closed`)                                                                       |
+| `useListings(params, opts)`             | a page of listings (`q`, `categoryId`, `tagId`, `limit`), `loadMore`, `hasMore`                                                 |
+| `useListing(id)`                        | one listing with options, prices and its form; `notFound` on 404                                                                |
+| `useListingSelection(listing)`          | options and swatches, what the price asks, size, quantity, answers, uploads, add-ons, `add()`: everything `ListingDetail` draws |
+| `useListingQuote({...})`                | the server's price for one line (and its add-ons) as chosen, before it is in the cart                                           |
+| `useCart()`                             | the cart and `add / addMany / setQuantity / setSize / setAnswers / setRateChoices / remove / clear`                             |
+| `useCartQuote()`                        | the goods quote: per-line `amountCents`, `subtotalCents`, due today (one request per page)                                      |
+| `useShippingOptions({address})`         | delivery options for the cart and address (debounced)                                                                           |
+| `useCheckoutQuote({shipping, enabled})` | the taxed quote; pass `enabled: false` until delivery is chosen                                                                 |
+| `useCheckout()`                         | the whole checkout: contact, address, method, both quotes, validation, `submit()`                                               |
+| `useReceiptDownload({token, order?})`   | an order's receipt: `available`, `downloading`, `error`, `download()`                                                           |
+| `useStoreClient()`                      | the raw typed client                                                                                                            |
 
 ## Vanilla JavaScript
 
@@ -241,7 +242,7 @@ No framework, no build step: the core is one ES module with no imports.
     cardPriceText,
     checkoutRequest,
     redirectToCheckout,
-  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.2.0/dist/index.js";
+  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.3.0/dist/index.js";
 
   const client = createStoreClient({ storeId: "…", baseUrl: "https://…" });
   const cart = createCart({ storeId: client.storeId, client });
@@ -292,20 +293,20 @@ import the stylesheet, and every element has a stable `bb-` class plus
 `data-state` / `data-selected` / `data-invalid` attributes to style against.
 Each takes a `className`.
 
-| Component                                                                        | What it is                                                                                                                                             |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `<StoreProvider>`                                                                | `storeId`; optional `baseUrl`, `fetch`, `client`, `cart`, `storage`, `locale`, `linkComponent`, `paths`, `initialStore`                                |
-| `<ListingGrid>`                                                                  | the listings as cards, "Load more"; `params`, `initialData`, `href`, `onSelect`, `renderCard`                                                          |
-| `<ListingCard>`                                                                  | one card: image, name, "From $40 · $20 today", payment note                                                                                            |
-| `<ListingDetail>`                                                                | images, price or rate + tier table, options, size input with the server's price for it, the line's form (file uploads included), quantity, Add to cart |
-| `<AddToCartButton>`                                                              | with a `selection` (from `useListingSelection`) or a ready `line`                                                                                      |
-| `<Cart>`                                                                         | lines with quantity, size and details; server-priced amounts, subtotal, due today / invoiced later                                                     |
-| `<Checkout>`                                                                     | delivery options + address, contact, the taxed totals, "Continue to payment" → pay page                                                                |
-| `<ReceiptLink token order?>`                                                     | "Download receipt" for a placed order; disabled while it downloads, refusals said under it                                                             |
-| `<SizeInput>`, `<LineFieldsForm>`, `<RateTable>`, `<Money>`, `<QuantityStepper>` | the pieces, for your own layouts                                                                                                                       |
+| Component                                                                                                          | What it is                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<StoreProvider>`                                                                                                  | `storeId`; optional `baseUrl`, `fetch`, `client`, `cart`, `storage`, `locale`, `linkComponent`, `paths`, `initialStore`                                                                                         |
+| `<ListingGrid>`                                                                                                    | the listings as cards, "Load more"; `params`, `initialData`, `href`, `onSelect`, `renderCard`                                                                                                                   |
+| `<ListingCard>`                                                                                                    | one card: image, name, "From $40 · $20 today", payment note                                                                                                                                                     |
+| `<ListingDetail>`                                                                                                  | images, price or rate + tier table, options (swatches for colours), what the price asks, add-ons with their own forms, size, the line's form (file uploads included), the server's price, quantity, Add to cart |
+| `<AddToCartButton>`                                                                                                | with a `selection` (from `useListingSelection`) or a ready `line`                                                                                                                                               |
+| `<Cart>`                                                                                                           | lines with quantity, size and details; server-priced amounts, subtotal, due today / invoiced later                                                                                                              |
+| `<Checkout>`                                                                                                       | delivery options + address, contact, the taxed totals, "Continue to payment" → pay page                                                                                                                         |
+| `<ReceiptLink token order?>`                                                                                       | "Download receipt" for a placed order; disabled while it downloads, refusals said under it                                                                                                                      |
+| `<SizeInput>`, `<LineFieldsForm>`, `<RateChoicePicker>`, `<Swatch>`, `<RateTable>`, `<Money>`, `<QuantityStepper>` | the pieces, for your own layouts                                                                                                                                                                                |
 
 `data-state` values: listings `loading | ready | empty | error`; cart
-`empty | loading | ready | error`; cart line `priced | pricing | needs-size`;
+`empty | loading | ready | error`; cart line `priced | pricing | needs-size | needs-choice`;
 checkout `pending | ready | submitting | closed | empty`; totals
 `pending | loading | partial | complete | updating | tax-unavailable | error`
 (`updating`: a 429, the last figures shown dimmed until it asks again);
@@ -359,7 +360,9 @@ instead of the page guessing.
   `unavailable` (the cart offers only "Remove"). A file answer whose upload
   the server no longer lists (it expired after a day, or another checkout
   used it) is dropped and named in `expiredUploads`: the line asks for the
-  file again.
+  file again. A line this browser never drew is `incomplete`: the cart reads
+  its listing and fills in its form, rate and whether it is an add-on
+  (`completeLine`).
 - **Check out.** `checkoutRequest(cart, contact, shipping, { cartToken })`
   ties the order to the stored cart. **The cart is not cleared**: a shopper
   back from the pay page without paying finds it as it was.
@@ -375,8 +378,12 @@ instead of the page guessing.
   sends the latest state; the cart in memory is the truth and a 429 never
   shows as a lost cart. With no storage at all the cart lives in memory, no
   server cart is made, and checkout sends lines without `cartToken`.
-- Sent again unchanged in the same visit, `useCheckout` goes back to the
-  pay page of the order it already made rather than making a second one.
+- **Sent again**, `useCheckout` makes a new checkout when the cart has a
+  token: the server closes the cart's earlier ones before the new one can be
+  paid, so an old pay page (another tab may have replaced it) is never opened
+  again. Without a token the server can't, so there an unchanged cart goes
+  back to the pay page it already has rather than risk being paid for twice.
+  Do the same in a checkout of your own.
 
 The token is all there is: the cart isn't tied to a signed-in shopper, and
 another device has another cart. The stored cart prices nothing; the quote
@@ -388,26 +395,139 @@ A price the server works out (a pricing matrix, a cost, columns, breaks read
 from the whole run) carries `unitAmountCents: 0` and these instead:
 
 - `fromCents`: the least one unit comes to today. `priceText(price)` says
-  "from $9.40", or "Price on quote" when even that needs a size.
-- `rate.minQuantity`: `minQuantityText(rate)` is "Minimum 12", for the
+  "from $9.40"; by size it is one unit of measure, "from $0.25 / sq in", or one
+  piece of the least size when there is one (`rate.minItemMeasure`), "from
+  $1.00". Without it, "Priced by size" for a price that needs a size, else
+  "Price on quote".
+- `sizeBasis`, `sizeUnit`: **the line must give a size**, what it measures
+  (length, area, volume or weight) and the unit to start in. It is the one
+  field to ask: a price by size has it, and so does one by quantity whose
+  materials are cut to each size (a banner priced on what its vinyl costs), so
+  `rate.basis` doesn't say. `sizeNeeded(price)` gives `{ basis, unit }`, or
+  undefined. It doesn't mean there is no `fromCents`. A line without a size is
+  refused: 400 keyed `lines[i].size`, on the quote and the checkout.
+- `rate.minItemMeasure`: each piece is charged as at least this much, in
+  `rate.unit` (squared for an area, cubed for a volume).
+  `minItemMeasureText(rate)` is "Charged as at least 4 sq in", to say by the
+  size input (it is in `sizeQuestion(...).hint`). A smaller piece is sold all
+  the same: don't refuse it or change the size typed. When it applied, the
+  quoted line has `pricing.minItemMeasureApplied`, and `formatLinePricing` says
+  "40 sq in at $0.25, minimum size".
+- `rate.minQuantity`: `minQuantityText(rate)` is "Minimum 12 pieces", for the
   listing's items together, not one size.
 - `rate.setupCents`: `setupFeeText(rate)` is "+ $25.00 setup"; the quote adds
   it as a line of its own.
-- `rate.columns` (`{ by, values }`): a second dimension ("Ink colours": 1, 2,
-  3). Draw a picker titled `by` and send the choice as the line's
-  `rateColumn`. A listing option of the same name picks it by itself.
+- `ask`: what else the shopper must choose ("Ink colours"). Nothing to ask
+  when it is absent, even if `rate.columns` is there: the server works out
+  what the item is (its colour, its size) by itself. `rateChoicesFor(price,
+fields)` gives one picker per name, `{ name, values, other }`; with `other`,
+  offer "Other" and a text field. Send the choices as the line's
+  `rateChoices: { "Ink colours": "2" }`, with those names only. They are part
+  of what makes two lines the same line.
+- Each option's price has its own `rate`, so read the chosen option's again
+  when the option changes.
+- `rate.extras`: choices that cost extra (a metallic ink).
+  `choiceExtraText(price, field, label)` is "+$0.50" when the extra's
+  `attribute` is the question's (`field.attribute`, the shop's attribute its
+  choices come from, like "Ink") and its `values` have the choice's label,
+  whatever their case. A question without `attribute` carries no extras.
+  Nothing is sent for it,
+  and the quote's `pricing.extras` says what was charged
+  (`pricingExtrasText`).
 - A rate worked out from cost has no amount per tier: `rateHasAmounts(rate)`
   is false and `RateTable` draws nothing.
 
-**Add-ons** (`listing.addons`, empty on a card) are drawn under the options
-as checkboxes with their "from" price; a `required` one is ticked and can't be
-unticked. Each is its own cart line, `{ listingId, priceId, quantity: 1,
-rateColumn? }` (`addonLine`), with `kind: "addon"`: its quantity is the
-server's (the listing's items in the cart, on the quote line), so it has no
-quantity input. Removing a listing's last item removes its add-ons.
-`useListingSelection` gives `addons`, `setAddonChosen`, `setAddonColumn`,
-`columns`/`column`/`setColumn`, `minQuantityText` and `setupText`, and its
-`add()` adds the item and its add-ons together (`cart.addMany`).
+### Options and swatches
+
+`listing.optionDetails` says how to draw the options, one entry per
+`optionNames`: each value in the order people read them (S, M, L, 2XL), with a
+`colorHex` when it is a colour. `optionPickers(listing)` gives them ready to
+draw: `{ name, swatches, values: [{ value, colorHex?, imageUrl? }] }`. A name
+with any colour is drawn as swatches; a value without one shows the picture of
+the first option that has it, or its text. Never decide by the name: "Shade"
+may be a colour and "Color" plain text.
+
+### Add-ons
+
+`listing.addons` (empty on a card) are drawn under the options as checkboxes
+with their "from" price; a `required` one is ticked and can't be unticked.
+Add-ons that share a `requiredGroup` ("Print method") are drawn together under
+that name, and the cart needs at least one of them. Each is its own cart line,
+`{ listingId, priceId, quantity: 1, rateChoices?, size?, fields? }`
+(`addonLine`), with `kind: "addon"`: its quantity is the server's (the
+listing's items in the cart, on the quote line), so it has no quantity input.
+Removing a listing's last item removes its add-ons.
+
+An add-on can **ask its own questions** (`addon.fields`): the artwork, the
+place, the inks. Draw them as you draw a line's form.
+
+- A question with a `rateChoice` answers what the price asks, so it gets no
+  picker and is left out of `rateChoices`. Quotes carry the answers that can
+  change a price; names and files go with the checkout only. A taxed quote is
+  refused (400 keyed `lines[i].fields.<key>`) while a required question with a
+  `rateChoice` or an `attribute` has no answer, so `useCheckout` waits for it.
+- A select whose choices have a `colorHex` is drawn as swatches with the label
+  and `code` ("PMS 186 C") as text.
+- Offer a size when the add-on, an option or a choice picked has a `maxSize`.
+  `sizeQuestion(...)` says whether to, which sides, where to start
+  (`defaultSize`) and how much room there is. A size is never turned round to
+  make it fit.
+- Two places are two lines of one add-on with different answers. One upload
+  may answer several lines of a checkout (`uploadsIn`), so a logo on the front
+  and the back is sent once.
+
+`useListingSelection` gives `addons` (each with its `entries`, one per time it
+is taken, and `addAnother()`), `addonGroups`, `asks`/`rateChoices`/
+`setRateChoice`, `pickers`, `sizeQuestion` and `priceHint` (what is still
+missing before there is a price). Its `add()` checks every form and adds the
+item and its add-ons together (`cart.addMany`). Add-ons already in the cart
+go on the new items too, so they aren't asked for twice.
+
+### A quote has more lines than the cart
+
+`quote.lines[i]` is the i-th line sent. After those come the rest of any
+add-on charged apart on some of the items (a print that costs more on dark
+shirts; `kind: "addon"`), then the setup fees (`kind: "setup"`). Each has
+`addedFor`, the index of the line sent it belongs to (`0` is one: check for
+`undefined`). A placed order's lines don't have it. The quote view sorts them:
+
+- `view.amounts[i]` is what the cart's i-th line comes to, all its parts in it.
+- `view.parts[i]` is a split add-on's parts, each with its quantity and amount,
+  to draw under that with `quotedPartLabel` ("14 on Darks", "10 on the rest").
+- `view.extraLines` has only the fees, to draw as rows of their own. The
+  options of one listing share a fee, and its `addedFor` names just the one
+  whose fee is the largest, so don't draw it as that size's alone.
+
+An entry
+of `*` means everything else; never show it as it is.
+
+An order has at most 100 lines (`MAX_CART_LINES`), the server's own included,
+so a cart under that can still be refused: a 400 keyed `lines` whose message
+says so.
+
+### Upgrading from 0.2
+
+The API no longer takes or returns the old shape, so this is a breaking
+release. TypeScript names every place to change.
+
+| Was                                                                            | Is                                                                              |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| `rateColumn: "2"` on a line, `lineFromListing`, `addonLine`, `useListingQuote` | `rateChoices: { "Ink colours": "2" }`                                           |
+| `rate.columns.by`, `.values[].value`                                           | `rate.columns.axes[]`, `.values[].at[]`; draw `rateChoicesFor(price)`           |
+| `hasRateColumns(rate)`, `addonColumns(price)`                                  | `rateChoicesFor(price, fields)` (empty: nothing to ask)                         |
+| `useListingSelection`'s `columns`, `column`, `setColumn`                       | `asks`, `rateChoices`, `setRateChoice(name, value)`                             |
+| its `setAddonColumn(key, value)`, `addons[].columns`, `.column`                | `addons[].entries[]`, each with `asks`, `rateChoices`, `setRateChoice`          |
+| `missingRequiredAddons()` returns lines                                        | returns `{ lines, toChoose }`: add `lines`, send the shopper to choose the rest |
+| `pricing.column`, `.columnBy`                                                  | `pricing.choices[]`                                                             |
+| `view.extraLines` may hold add-on lines                                        | fees only; add-on parts are in `view.parts`, their sum in `view.amounts`        |
+
+- A cart saved in the browser by 0.2 loses its `rateColumn`, and its line asks
+  again.
+- `optionValues` takes `listing.optionDetails` as a third argument, for the
+  listing's order.
+- A custom `client` passed to `createCart` can have `getListing`, to fill in
+  lines it never drew.
+- `MAX_CART_LINES` is 100 (was 50). `StoreFailure` gains `checkoutReplaced`.
 
 ### Upgrading from 0.1
 
@@ -415,8 +535,8 @@ quantity input. Removing a listing's last item removes its add-ons.
   checkout: the cart stays full until the order is placed, and the stored
   cart says when it was. A page that cleared the cart itself should stop.
 - `cart.reload()` now returns a promise and asks the server too.
-- `CartLine` gains `kind`, `rateColumn`, `required`, `fields`, `unavailable`
-  and `expiredUploads`; `rateColumn` is part of a line's identity.
+- `CartLine` gains `kind`, `required`, `fields`, `unavailable` and
+  `expiredUploads`.
 - `StoreFailure` gains `belowMinimum`, `addonRequired`, `priceUnavailable`
   and `cartOrdered`. A `switch` over `kind` should handle them.
 - A quote has more lines than the cart: stop at `cart.lines.length`.
@@ -435,23 +555,24 @@ request cancelled by a newer one rejects with an `AbortError`
 with a `code` is classified by its code alone; an older server's refusal
 without one is still told by its sentence.
 
-| `kind`             | When                                                                 | What to do                                                                                                    |
-| ------------------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `invalid`          | 400 naming a field or line (`FIELD_VALIDATION_ERROR`)                | show `message` by `field` / `lineIndex`; `lineSizes[i]` on a size input, `lineFields[i][key]` on a form field |
-| …`needsAddress`    | 400 `ADDRESS_REQUIRED` (keyed `shippingAddress`, `field: "address"`) | the chosen method delivers and no address came with it: **keep the shopper's choice** and ask for the address |
-| …`refetchShipping` | 400 `DELIVERY_METHOD_UNAVAILABLE` / `STORE_HAS_NO_DELIVERY`          | the method no longer reaches this cart or address: drop the choice, ask for the options again                 |
-| …`needsShipping`   | 400 `DELIVERY_METHOD_REQUIRED`                                       | `includeTax` was sent with no method at a store that delivers: quote without it until a method is chosen      |
-| `closed`           | 400 `STORE_CLOSED`                                                   | the store has closed; stop the checkout                                                                       |
-| `belowMinimum`     | 400 `BELOW_MINIMUM_QUANTITY` (keyed `lines[i].quantity`)             | say `message` beside line `lineIndex` (it gives the minimum and what the cart has); keep the cart             |
-| `addonRequired`    | 400 `ADDON_REQUIRED` (keyed `lines`)                                 | a required add-on is missing: add it (`missingRequiredAddons`; the hooks do) and quote again                  |
-| `priceUnavailable` | 400 `PRICE_UNAVAILABLE` (keyed `lines[i].priceId`)                   | the shop has to fix the price: offer only "Remove" on line `lineIndex`                                        |
-| `cartOrdered`      | 409 `CART_ORDERED` (checkout, a stored cart's save)                  | an order was placed from the cart: forget it (`cart.discard()`)                                               |
-| `notTaking`        | 400 `STORE_NOT_TAKING_ORDERS` (checkout, a taxed quote, an upload)   | the shop can't take payment: no checkout. A quote without `includeTax` still prices the cart                  |
-| `nothingToPay`     | 400 `NOTHING_TO_PAY` (checkout, a taxed quote)                       | a cart that comes to nothing; no checkout                                                                     |
-| `tax`              | 503                                                                  | show subtotal and shipping, "Tax will be added at payment"; checkout may continue                             |
-| `rateLimited`      | 429 (any route)                                                      | "Too many requests just now. Try again in a moment." See [Rate limits](#rate-limits)                          |
-| `missing`          | 404                                                                  | the store or a listing is gone                                                                                |
-| `network`          | no answer                                                            | offline or blocked                                                                                            |
+| `kind`             | When                                                                 | What to do                                                                                                                                                              |
+| ------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid`          | 400 naming a field or line (`FIELD_VALIDATION_ERROR`)                | show `message` by `field` / `lineIndex`; `lineSizes[i]` on a size input, `lineFields[i][key]` on a form field                                                           |
+| …`needsAddress`    | 400 `ADDRESS_REQUIRED` (keyed `shippingAddress`, `field: "address"`) | the chosen method delivers and no address came with it: **keep the shopper's choice** and ask for the address                                                           |
+| …`refetchShipping` | 400 `DELIVERY_METHOD_UNAVAILABLE` / `STORE_HAS_NO_DELIVERY`          | the method no longer reaches this cart or address: drop the choice, ask for the options again                                                                           |
+| …`needsShipping`   | 400 `DELIVERY_METHOD_REQUIRED`                                       | `includeTax` was sent with no method at a store that delivers: quote without it until a method is chosen                                                                |
+| `closed`           | 400 `STORE_CLOSED`                                                   | the store has closed; stop the checkout                                                                                                                                 |
+| `belowMinimum`     | 400 `BELOW_MINIMUM_QUANTITY` (keyed `lines[i].quantity`)             | say `message` beside line `lineIndex` ("Screen print needs at least 4 pieces, and the cart has 1": it names the add-on when the minimum is the add-on's); keep the cart |
+| `addonRequired`    | 400 `ADDON_REQUIRED` (keyed `lines`)                                 | an add-on is missing, or one of a group: `missingRequiredAddons` gives the `lines` to add (the hooks do) and what the shopper has `toChoose`                            |
+| `priceUnavailable` | 400 `PRICE_UNAVAILABLE` (keyed `lines[i].priceId`)                   | the shop has to fix the price: offer only "Remove" on line `lineIndex`                                                                                                  |
+| `cartOrdered`      | 409 `CART_ORDERED` (checkout, a stored cart's save)                  | an order was placed from the cart: forget it (`cart.discard()`)                                                                                                         |
+| `checkoutReplaced` | 409 `CHECKOUT_REPLACED` (checkout)                                   | the cart was checked out twice at once (another tab); only its newest checkout can be paid. Keep the cart and let them try again                                        |
+| `notTaking`        | 400 `STORE_NOT_TAKING_ORDERS` (checkout, a taxed quote, an upload)   | the shop can't take payment: no checkout. A quote without `includeTax` still prices the cart                                                                            |
+| `nothingToPay`     | 400 `NOTHING_TO_PAY` (checkout, a taxed quote)                       | a cart that comes to nothing; no checkout                                                                                                                               |
+| `tax`              | 503                                                                  | show subtotal and shipping, "Tax will be added at payment"; checkout may continue                                                                                       |
+| `rateLimited`      | 429 (any route)                                                      | "Too many requests just now. Try again in a moment." See [Rate limits](#rate-limits)                                                                                    |
+| `missing`          | 404                                                                  | the store or a listing is gone                                                                                                                                          |
+| `network`          | no answer                                                            | offline or blocked                                                                                                                                                      |
 
 Every code is exported as a constant, and all of them as `STORE_ERROR_CODES`:
 
@@ -468,10 +589,11 @@ Every code is exported as a constant, and all of them as `STORE_ERROR_CODES`:
 | `ADDON_REQUIRED`              | 400    | quote, checkout                         | `addonRequired`                          |
 | `PRICE_UNAVAILABLE`           | 400    | quote, checkout                         | `priceUnavailable`                       |
 | `CART_ORDERED`                | 409    | checkout, stored cart save              | `cartOrdered`                            |
+| `CHECKOUT_REPLACED`           | 409    | checkout                                | `checkoutReplaced`                       |
 | `ORDER_NOT_PLACED`            | 409    | receipt                                 | `notPlaced`                              |
 
 `FIELD_VALIDATION_ERROR` comes with `details` keyed `lines[i].size`,
-`lines[i].fields.<key>`, `email`, `shippingAddress`… The bodies are typed
+`lines[i].fields.<key>`, `lines[i].rateChoices`, `email`, `shippingAddress`… The bodies are typed
 from the spec: a 400 is `ValidationErrorBody` (`{error, code?, details?}`), a
 429 `RateLimitedBody` (`{error, message}`), the receipt's 409
 `ReceiptConflictBody`, a stored cart's or the checkout's 409
@@ -598,7 +720,7 @@ createStoreClient({ storeId, baseUrl?, fetch?, headers? }): StoreClient  // base
   .downloadReceipt(token, { orderNumber? }) → { blob, filename }
 createCart({ storeId, client?, storage?, storageKey?, syncTabs?, saveDebounceMs?, retryMs? }): CartStore
   .getSnapshot() .subscribe(fn) .add(line) .addMany(lines) .setQuantity(i, n) .setSize(i, size)
-  .setAnswers(i, answers) .remove(i) .clear() .dispatch(action) .itemCount()
+  .setAnswers(i, answers) .setRateChoices(i, choices) .remove(i) .clear() .dispatch(action) .itemCount()
   .reload() .token() .discard() .flush()
 cartFromStored(cart, storedLines)  CART_SAVE_DEBOUNCE_MS  CART_SAVE_RETRY_MS
 createQuoter({ client, debounceMs?, reuseAnswers?, retryMs?, retries? }): Quoter
@@ -608,23 +730,28 @@ shippingOptionsKey(cart, address)    // what ShippingState.answeredFor is compar
 QUOTE_DEBOUNCE_MS  TAXED_QUOTE_DEBOUNCE_MS  RATE_LIMIT_RETRY_MS  RATE_LIMIT_RETRIES
 quoteRequest(cart, checkout?)  checkoutRequest(cart, contact, shipping?, { cartToken? })  checkoutLines(cart)
 quotedLines(sent, quoted, lines)  quoteExtraLines(quote, cartLineCount)  // setup-fee rows
-lineFromListing({ listing, option, price, quantity, size, answers, rateColumn })
-listingAddons(listing)  addonPrice(addon)  addonColumns(price)  addonLine({ listing, addon, rateColumn })
-missingRequiredAddons(cartLines, listings)  isAddonLine(line)  hasRateColumns(rate)
+quotedParts(sent, quoted, lines)  quotedPartLabel(part, parts)  // an add-on charged apart
+quotedAmounts(sent, quoted, lines)   // what each cart line comes to, parts included
+lineFromListing({ listing, option, price, quantity, size, answers, rateChoices })
+optionPickers(listing)  optionValues(names, options, optionDetails?)
+rateChoicesFor(price, fields?)  defaultRateChoices(price, fields?)  choiceExtraText  pricingExtrasText
+listingAddons(listing)  addonPrice(addon)  addonLine({ listing, addon, rateChoices, answers, size })
+missingRequiredAddons(cartLines, listings)  isAddonLine(line)  completeLine(line, listing)
+sizeNeeded(price)  sizeQuestion({ rate, sizeBasis, sizeUnit, maxSize, form, answers, draft })  uploadsIn(answers[])
 StoreApiError  classifyError  isAbortError  uploadErrorMessage  createUploader  RATE_LIMITED_MESSAGE
 receiptAvailable(order)  receiptFileName(contentDisposition, orderNumber?)  saveReceipt({ blob, filename })
 classifyReceiptError
 STORE_CLOSED  STORE_NOT_TAKING_ORDERS  NOTHING_TO_PAY  DELIVERY_METHOD_REQUIRED
 DELIVERY_METHOD_UNAVAILABLE  ADDRESS_REQUIRED  STORE_HAS_NO_DELIVERY  BELOW_MINIMUM_QUANTITY
-ADDON_REQUIRED  PRICE_UNAVAILABLE  CART_ORDERED  ORDER_NOT_PLACED
+ADDON_REQUIRED  PRICE_UNAVAILABLE  CART_ORDERED  CHECKOUT_REPLACED  ORDER_NOT_PLACED
 STORE_ERROR_CODES  // all of them; type StoreErrorCode
 formatMoney  priceText  formatRate  formatTier  formatSize  formatLinePricing
-rateHasAmounts  minQuantityText  setupFeeText
+rateHasAmounts  minQuantityText  minItemMeasureText  setupFeeText
 cardPriceText  paymentTermsText  quotedTermsText  shippingChargeText
 SizeDraft helpers: emptySizeDraft  sizeFromDraft  checkSizeDraft  sizeDraftFrom
 redirectToCheckout(url)
 // and every API type: Store, Listing, Price, Quote, QuoteLine, Order, OrderLine
-// (a shopper's line: no cost fields), ListingAddon, PricingColumns, StoredCart,
+// (a shopper's line: no cost fields), ListingAddon, ListingOptionDetail, StoredCart,
 // StoredCartLine, ValidationErrorBody, RateLimitedBody, ReceiptConflictBody,
 // ConflictErrorBody, StoreErrorBody, LineKind, PriceKind, …
 ```

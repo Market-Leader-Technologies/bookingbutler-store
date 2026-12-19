@@ -85,6 +85,55 @@ const type = (label: RegExp | string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
 describe("<Checkout>", () => {
+  it("makes a new checkout each time when the cart has a token", async () => {
+    const onCheckout = vi.fn();
+    let made = 0;
+    const stub = stubFetch({
+      "POST /public/stores/{id}/shipping-options": () => ({
+        body: { configured: false, options: [] },
+      }),
+      "POST /public/stores/{id}/quote": ({ body }) => ({
+        body: quoteFor((body as { lines: never[] }).lines),
+      }),
+      "POST /public/stores/{id}/checkout": () => {
+        made += 1;
+        return {
+          status: 201,
+          body: { token: `o${made}`, checkoutUrl: `https://pay.test/${made}` },
+        };
+      },
+    });
+    const cart = createCart({ storeId: STORE, storage: null });
+    cart.add(line());
+    vi.spyOn(cart, "token").mockReturnValue("cart-tok");
+    render(
+      <StoreProvider
+        storeId={STORE}
+        baseUrl={BASE}
+        fetch={stub.fetch}
+        cart={cart}
+      >
+        <Checkout onCheckout={onCheckout} />
+      </StoreProvider>
+    );
+    const button = await screen.findByRole("button", {
+      name: "Continue to payment",
+    });
+    type("Name", "Ada");
+    type(/^Email/, "ada@example.com");
+    for (const n of [1, 2]) {
+      await waitFor(() =>
+        expect((button as HTMLButtonElement).disabled).toBe(false)
+      );
+      fireEvent.click(button);
+      await waitFor(() => expect(onCheckout).toHaveBeenCalledTimes(n));
+      expect(onCheckout.mock.calls[n - 1]![0]).toBe(`https://pay.test/${n}`);
+    }
+    const sent = stub.calls.filter((c) => c.path.endsWith("/checkout"));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.body).toMatchObject({ cartToken: "cart-tok" });
+  });
+
   it("sends includeTax only after delivery is chosen, and shows the taxed total", async () => {
     const { quotes } = mount();
     await screen.findByLabelText(/Pick up at the shop/);
@@ -196,7 +245,8 @@ describe("<Checkout>", () => {
     // The cart stays full: the server says when it was ordered.
     expect(cart.getSnapshot().lines).toHaveLength(1);
 
-    // Sent again unchanged, it goes back to the same pay page: no second order.
+    // With no cart token the server can't close the first checkout, so sent
+    // again unchanged it goes back to the same pay page: no second order.
     fireEvent.click(
       screen.getByRole("button", { name: "Continue to payment" })
     );
