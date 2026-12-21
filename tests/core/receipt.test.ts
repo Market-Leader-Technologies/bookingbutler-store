@@ -63,6 +63,18 @@ describe("receiptFileName", () => {
   });
 });
 
+// jsdom's Blob has no text(), and newer Node versions hand the test one of
+// those from res.blob(), so read it with FileReader when text() is missing.
+function readBlob(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") return blob.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
 describe("client.downloadReceipt", () => {
   it("GETs the receipt route, asking for a PDF, and names the file from Content-Disposition", async () => {
     const { client, calls } = clientWith(() =>
@@ -76,7 +88,7 @@ describe("client.downloadReceipt", () => {
     expect(calls[0]!.headers.accept).toBe("application/pdf, application/json");
     expect(receipt.filename).toBe("Receipt-1042.pdf");
     expect(receipt.blob.type).toBe("application/pdf");
-    expect(await receipt.blob.text()).toBe("%PDF-1.7 fake");
+    expect(await readBlob(receipt.blob)).toBe("%PDF-1.7 fake");
   });
 
   it("falls back to Receipt-<orderNumber>.pdf when the header can't be read", async () => {
