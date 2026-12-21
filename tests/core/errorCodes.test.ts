@@ -57,6 +57,7 @@ describe("error codes", () => {
       "PRICE_UNAVAILABLE",
       "CART_ORDERED",
       "CHECKOUT_REPLACED",
+      "PAYMENT_IN_PROGRESS",
       "ORDER_NOT_PLACED",
     ]);
   });
@@ -78,6 +79,17 @@ describe("classifyError: by code (stubbed fetch)", () => {
       kind: "notTaking",
       message: "This store isn't taking orders online right now.",
     });
+  });
+
+  it("PAYMENT_IN_PROGRESS: says they may have paid already", async () => {
+    const f = classifyError(
+      await refusedQuote(409, {
+        error: "a payment for this is still being confirmed",
+        code: "PAYMENT_IN_PROGRESS",
+      })
+    );
+    expect(f.kind).toBe("paymentInProgress");
+    expect(f.message).toMatch(/may already have gone through/);
   });
 
   it("NOTHING_TO_PAY, whatever the sentence", async () => {

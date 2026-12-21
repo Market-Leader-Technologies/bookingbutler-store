@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { createCart } from "@bookingbutler/store";
+import { createCart, createStoreClient } from "@bookingbutler/store";
 import { Cart, Checkout, StoreProvider } from "@bookingbutler/store/react";
 import { BASE, line, quoteFor, sleep, STORE, stubFetch } from "../helpers";
 
@@ -133,6 +133,109 @@ describe("<Checkout>", () => {
     expect(sent).toHaveLength(2);
     expect(sent[1]!.body).toMatchObject({ cartToken: "cart-tok" });
   });
+
+  it.each([
+    ["not charged", 201, "https://pay.test/2"],
+    ["paid", 409, undefined],
+  ])(
+    "keeps the cart while an earlier payment is being confirmed (%s in the end)",
+    async (_end, status, payUrl) => {
+      const onCheckout = vi.fn();
+      let asked = 0;
+      const stored = (body: unknown) => ({
+        token: "cart-tok",
+        storeId: STORE,
+        status: "open",
+        lines: (body as { lines: object[] }).lines,
+      });
+      const stub = stubFetch({
+        "POST /public/stores/{id}/carts": ({ body }) => ({
+          status: 201,
+          body: stored(body),
+        }),
+        "PUT /public/carts/{token}": ({ body }) => ({ body: stored(body) }),
+        "GET /public/carts/{token}": () => ({
+          body: stored({
+            lines: [{ ...line(), name: "Banner", available: true }],
+          }),
+        }),
+        "POST /public/stores/{id}/shipping-options": () => ({
+          body: { configured: false, options: [] },
+        }),
+        "POST /public/stores/{id}/quote": ({ body }) => ({
+          body: quoteFor((body as { lines: never[] }).lines),
+        }),
+        "POST /public/stores/{id}/checkout": () => {
+          asked += 1;
+          if (asked === 1)
+            return {
+              status: 409,
+              body: { error: "confirming", code: "PAYMENT_IN_PROGRESS" },
+            };
+          return status === 201
+            ? { status, body: { token: "o2", checkoutUrl: payUrl } }
+            : { status, body: { error: "ordered", code: "CART_ORDERED" } };
+        },
+      });
+      const cart = createCart({
+        storeId: STORE,
+        storage: window.localStorage,
+        client: createStoreClient({
+          storeId: STORE,
+          baseUrl: BASE,
+          fetch: stub.fetch,
+        }),
+      });
+      cart.add(line());
+      await cart.flush();
+      expect(cart.token()).toBe("cart-tok");
+      render(
+        <StoreProvider
+          storeId={STORE}
+          baseUrl={BASE}
+          fetch={stub.fetch}
+          cart={cart}
+        >
+          <Checkout onCheckout={onCheckout} />
+        </StoreProvider>
+      );
+      type("Name", "Ada");
+      type(/^Email/, "ada@example.com");
+      const button = () =>
+        screen.getByRole("button", {
+          name: "Continue to payment",
+        }) as HTMLButtonElement;
+      await waitFor(() => expect(button().disabled).toBe(false));
+      fireEvent.click(button());
+
+      expect(
+        await screen.findByText(/it may already have gone through/)
+      ).toBeTruthy();
+      expect(cart.getSnapshot().lines).toHaveLength(1);
+      expect(cart.token()).toBe("cart-tok");
+      expect(onCheckout).not.toHaveBeenCalled();
+      // It waits for the shopper: nothing is sent again by itself.
+      await sleep(600);
+      expect(asked).toBe(1);
+      expect(button().disabled).toBe(false);
+
+      fireEvent.click(button());
+      await waitFor(() => expect(asked).toBe(2));
+      const sent = stub.calls.filter((c) => c.path.endsWith("/checkout"));
+      for (const c of sent)
+        expect(c.body).toMatchObject({ cartToken: "cart-tok" });
+      if (status === 201) {
+        await waitFor(() => expect(onCheckout).toHaveBeenCalledTimes(1));
+        expect(onCheckout.mock.calls[0]![0]).toBe(payUrl);
+        expect(cart.getSnapshot().lines).toHaveLength(1);
+      } else {
+        await waitFor(() => expect(cart.getSnapshot().lines).toEqual([]));
+        expect(cart.token()).toBeUndefined();
+        expect(onCheckout).not.toHaveBeenCalled();
+      }
+      window.localStorage.clear();
+    }
+  );
 
   it("sends includeTax only after delivery is chosen, and shows the taxed total", async () => {
     const { quotes } = mount();

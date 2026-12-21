@@ -528,7 +528,7 @@ export interface paths {
         put?: never;
         /**
          * Check out a store cart
-         * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 100 lines of at most 999 each (the lines the server adds count too: a setup fee, the rest of an add-on priced apart). When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe account); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED. Lines are priced together, as POST /public/stores/{storeId}/quote prices them: the lines of one listing count as one run for a price with quantity breaks, an add-on line (a price from the listing's addons) is charged for the listing's items in the cart, and the setup fees the prices charge once are added as lines of their own (kind setup). Refused with a code: BELOW_MINIMUM_QUANTITY when a listing's items come to fewer than a price's minimum, ADDON_REQUIRED when an add-on the listing requires is missing, or the cart has none of a group of which it requires one (addons[].requiredGroup), PRICE_UNAVAILABLE when a price cannot be worked out. With cartToken the order is tied to a stored cart, which is emptied when the order is placed; 409 with code CART_ORDERED when an order was already placed from it.
+         * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 100 lines of at most 999 each (the lines the server adds count too: a setup fee, the rest of an add-on priced apart). When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe or Square account that can take a card); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED. Lines are priced together, as POST /public/stores/{storeId}/quote prices them: the lines of one listing count as one run for a price with quantity breaks, an add-on line (a price from the listing's addons) is charged for the listing's items in the cart, and the setup fees the prices charge once are added as lines of their own (kind setup). Refused with a code: BELOW_MINIMUM_QUANTITY when a listing's items come to fewer than a price's minimum, ADDON_REQUIRED when an add-on the listing requires is missing, or the cart has none of a group of which it requires one (addons[].requiredGroup), PRICE_UNAVAILABLE when a price cannot be worked out. With cartToken the order is tied to a stored cart, which is emptied when the order is placed; 409 with code CART_ORDERED when an order was already placed from it.
          */
         post: {
             parameters: {
@@ -576,7 +576,7 @@ export interface paths {
                         };
                     };
                 };
-                /** @description The cart was already ordered (code CART_ORDERED), another checkout of it was made at the same moment (code CHECKOUT_REPLACED), an earlier checkout of the cart is being paid, or an upload was used by another order */
+                /** @description The cart was already ordered (code CART_ORDERED), another checkout of it was made at the same moment (code CHECKOUT_REPLACED), an earlier checkout of the cart is being paid (code PAYMENT_IN_PROGRESS at a shop on Square), or an upload was used by another order */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -1113,7 +1113,7 @@ export interface components {
             value?: string;
         };
         /** @enum {string} */
-        "errors.ConflictErrorCode": "CART_ORDERED" | "CHECKOUT_REPLACED" | "CUSTOM_DOMAIN_IN_USE";
+        "errors.ConflictErrorCode": "CART_ORDERED" | "CHECKOUT_REPLACED" | "PAYMENT_IN_PROGRESS" | "AMOUNT_CHANGED" | "CUSTOM_DOMAIN_IN_USE";
         /** @enum {string} */
         "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "SUB_ACCOUNT_CAPABILITIES_FROM_PLAN" | "NOTHING_TO_PAY" | "COPY_SOURCE_CONFIG_INVALID" | "JOB_NOT_READY_FOR_PRODUCTION" | "RECORD_LINK_EXPIRED" | "PRODUCT_IN_USE" | "BELOW_MINIMUM_QUANTITY" | "PRICE_UNAVAILABLE" | "ADDON_REQUIRED" | "LINE_NEEDS_SPLITTING" | "PHOTO_MODEL_CANNOT_READ" | "PHOTO_NOT_AN_IMAGE" | "PHOTO_TOO_LARGE" | "PHOTO_NOT_PREPARED";
         "handlers.ConflictErrorResponse": {
@@ -1905,7 +1905,7 @@ export interface components {
             unitAmountCents?: number;
         };
         /**
-         * @description What the order's page does next: take the payment for dueNowCents (payment, POST .../payment-intent), save a card because nothing is due now (card, POST .../setup-intent), or nothing, the order being placed (none)
+         * @description What the order's page does next: take the payment for dueNowCents (payment, POST .../payment-intent, or .../square-payment when paymentProvider is square), save a card because nothing is due now (card, POST .../setup-intent, or .../square-card), or nothing, the order being placed (none)
          * @enum {string}
          */
         "handlers.PublicOrderPaymentStep": "payment" | "card" | "none";
@@ -1933,6 +1933,18 @@ export interface components {
             lineItems?: components["schemas"]["handlers.PublicOrderLineItemResponse"][];
             orderNumber?: string;
             /**
+             * @description PaymentInProgress says a card was charged for this order, or for another
+             *     checkout of its cart, and Square has not confirmed it: offer no card form.
+             *     Once it is false and the order is still pending, that charge was not made
+             *     and a card can be taken again.
+             */
+            paymentInProgress?: boolean;
+            /**
+             * @description PaymentProvider is the processor paymentStep is done with: stripe or
+             *     square. Absent when the shop can take no card just now.
+             */
+            paymentProvider?: components["schemas"]["models.PaymentProcessorProvider"];
+            /**
              * @description PaymentStatus is pending until the checkout places the order, then
              *     unpaid, deposit_paid or paid. The order's work status is staff's and is
              *     not shown to the shopper, except that it was canceled.
@@ -1955,11 +1967,17 @@ export interface components {
              *     store has been deleted.
              */
             shopUrl?: string;
+            /**
+             * @description Square initializes Square's card form; present when paymentProvider is
+             *     square.
+             */
+            square?: components["schemas"]["handlers.PublicSquareCheckout"];
             storeId?: string;
             stripeConnectAccountId?: string;
             /**
              * @description StripePublishableKey and StripeConnectAccountID initialize Stripe.js:
-             *     the payment is confirmed on the shop's connected account.
+             *     the payment is confirmed on the shop's connected account. Both are
+             *     empty at a shop not on Stripe.
              */
             stripePublishableKey?: string;
             /**
@@ -2062,6 +2080,16 @@ export interface components {
             options?: components["schemas"]["handlers.PublicShippingOption"][];
             subtotalCents?: number;
         };
+        "handlers.PublicSquareCheckout": {
+            applicationId?: string;
+            /**
+             * @description Environment chooses the script: sandbox.web.squarecdn.com for sandbox,
+             *     web.squarecdn.com for production.
+             * @enum {string}
+             */
+            environment?: "sandbox" | "production";
+            locationId?: string;
+        };
         "handlers.PublicStoreCategoryResponse": {
             id?: string;
             name?: string;
@@ -2155,6 +2183,8 @@ export interface components {
          * @enum {string}
          */
         "models.OrderPaymentStatus": "pending" | "unpaid" | "deposit_paid" | "paid";
+        /** @enum {string} */
+        "models.PaymentProcessorProvider": "stripe" | "square";
         /**
          * @description When a line is paid for: in full at checkout, a deposit at checkout with the rest invoiced later, or all of it invoiced later
          * @enum {string}

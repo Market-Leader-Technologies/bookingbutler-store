@@ -1,0 +1,69 @@
+# Tests every pull request and every push to main. A push to main whose
+# package.json version is not on npm yet is then published.
+#
+# No npm token: npm trusts this file by name (trusted publishing), so renaming
+# it means changing it in the package's settings on npmjs.com too.
+name: Test and publish
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # how npm knows it is this workflow
+    # One at a time, and never stopped halfway.
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Is this version on npm already?
+        id: npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          status=$(curl -s -o /dev/null -w '%{http_code}' --retry 3 "https://registry.npmjs.org/@bookingbutler%2fstore/$version")
+          case "$status" in
+            200) echo "$version is on npm already: nothing to publish." | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            404) echo "Publishing $version" | tee -a "$GITHUB_STEP_SUMMARY"
+                 echo "publish=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "npm answered $status; try again."; exit 1 ;;
+          esac
+      - if: steps.npm.outputs.publish == 'true'
+        run: pnpm install --frozen-lockfile
+      # prepublishOnly checks the types, runs the tests and builds first.
+      - if: steps.npm.outputs.publish == 'true'
+        run: npm publish

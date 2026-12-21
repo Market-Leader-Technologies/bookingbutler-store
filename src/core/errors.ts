@@ -60,6 +60,12 @@ export const CART_ORDERED = "CART_ORDERED" satisfies ConflictErrorCode;
  */
 export const CHECKOUT_REPLACED =
   "CHECKOUT_REPLACED" satisfies ConflictErrorCode;
+/**
+ * 409 on the checkout of a stored cart: a card charge for an earlier checkout
+ * of it isn't confirmed yet, so the shopper may have paid already.
+ */
+export const PAYMENT_IN_PROGRESS =
+  "PAYMENT_IN_PROGRESS" satisfies ConflictErrorCode;
 /** 409 on the receipt: the checkout was never completed. */
 export const ORDER_NOT_PLACED = "ORDER_NOT_PLACED";
 
@@ -77,6 +83,7 @@ export const STORE_ERROR_CODES = [
   PRICE_UNAVAILABLE,
   CART_ORDERED,
   CHECKOUT_REPLACED,
+  PAYMENT_IN_PROGRESS,
   ORDER_NOT_PLACED,
 ] as const;
 export type StoreErrorCode = (typeof STORE_ERROR_CODES)[number];
@@ -325,6 +332,12 @@ export type StoreFailure =
   | { kind: "cartOrdered"; message: string }
   /** 409 `CHECKOUT_REPLACED`: checked out twice at once. Keep the cart; try again. */
   | { kind: "checkoutReplaced"; message: string }
+  /**
+   * 409 `PAYMENT_IN_PROGRESS`: an earlier payment for this cart may have gone
+   * through. Keep the cart and its token (the server finds that payment by
+   * it), and let the shopper press again: never retry by itself.
+   */
+  | { kind: "paymentInProgress"; message: string }
   /** 503: tax couldn't be worked out just now. The checkout tries again. */
   | { kind: "tax"; message: string }
   /**
@@ -453,6 +466,16 @@ export function classifyError(
       kind: "checkoutReplaced",
       message:
         "This cart was checked out somewhere else at the same moment. Try again to pay here.",
+    };
+  if (
+    status === HTTP.CONFLICT &&
+    isStoreApiError(error) &&
+    error.code === PAYMENT_IN_PROGRESS
+  )
+    return {
+      kind: "paymentInProgress",
+      message:
+        "Your earlier payment for this cart is still being confirmed, so it may already have gone through. Wait a minute, then try again. You won't be charged twice.",
     };
   if (status === HTTP.BAD_REQUEST && isStoreApiError(error)) {
     const message = error.serverMessage;

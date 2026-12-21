@@ -374,7 +374,9 @@ instead of the page guessing.
 - **Refusals.** A 404 (deleted after 30 days, or not a cart) forgets the
   token and keeps the lines; the next change starts a new cart. A 409
   `CART_ORDERED` (on a save, or the checkout) forgets the token and the
-  lines (`discard()`). A 429 waits a few seconds (`CART_SAVE_RETRY_MS`) and
+  lines (`discard()`). A 409 `PAYMENT_IN_PROGRESS` (the checkout) **keeps
+  both**: the server finds the earlier payment by the token, so checking out
+  without it could charge the shopper twice. A 429 waits a few seconds (`CART_SAVE_RETRY_MS`) and
   sends the latest state; the cart in memory is the truth and a 429 never
   shows as a lost cart. With no storage at all the cart lives in memory, no
   server cart is made, and checkout sends lines without `cartToken`.
@@ -527,7 +529,13 @@ release. TypeScript names every place to change.
   listing's order.
 - A custom `client` passed to `createCart` can have `getListing`, to fill in
   lines it never drew.
-- `MAX_CART_LINES` is 100 (was 50). `StoreFailure` gains `checkoutReplaced`.
+- `MAX_CART_LINES` is 100 (was 50). `StoreFailure` gains `checkoutReplaced`
+  and `paymentInProgress`: a `switch` over `kind` should handle them.
+- A shop can take cards through Square. Shoppers still pay on the hosted page
+  (`checkoutUrl`), so nothing changes, but an order's `stripePublishableKey`
+  and `stripeConnectAccountId` are empty there: don't take that for an error.
+  A site with its own order page can use `order.paymentInProgress` to say
+  "Confirming your payment" rather than "Not paid".
 
 ### Upgrading from 0.1
 
@@ -555,24 +563,25 @@ request cancelled by a newer one rejects with an `AbortError`
 with a `code` is classified by its code alone; an older server's refusal
 without one is still told by its sentence.
 
-| `kind`             | When                                                                 | What to do                                                                                                                                                              |
-| ------------------ | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid`          | 400 naming a field or line (`FIELD_VALIDATION_ERROR`)                | show `message` by `field` / `lineIndex`; `lineSizes[i]` on a size input, `lineFields[i][key]` on a form field                                                           |
-| …`needsAddress`    | 400 `ADDRESS_REQUIRED` (keyed `shippingAddress`, `field: "address"`) | the chosen method delivers and no address came with it: **keep the shopper's choice** and ask for the address                                                           |
-| …`refetchShipping` | 400 `DELIVERY_METHOD_UNAVAILABLE` / `STORE_HAS_NO_DELIVERY`          | the method no longer reaches this cart or address: drop the choice, ask for the options again                                                                           |
-| …`needsShipping`   | 400 `DELIVERY_METHOD_REQUIRED`                                       | `includeTax` was sent with no method at a store that delivers: quote without it until a method is chosen                                                                |
-| `closed`           | 400 `STORE_CLOSED`                                                   | the store has closed; stop the checkout                                                                                                                                 |
-| `belowMinimum`     | 400 `BELOW_MINIMUM_QUANTITY` (keyed `lines[i].quantity`)             | say `message` beside line `lineIndex` ("Screen print needs at least 4 pieces, and the cart has 1": it names the add-on when the minimum is the add-on's); keep the cart |
-| `addonRequired`    | 400 `ADDON_REQUIRED` (keyed `lines`)                                 | an add-on is missing, or one of a group: `missingRequiredAddons` gives the `lines` to add (the hooks do) and what the shopper has `toChoose`                            |
-| `priceUnavailable` | 400 `PRICE_UNAVAILABLE` (keyed `lines[i].priceId`)                   | the shop has to fix the price: offer only "Remove" on line `lineIndex`                                                                                                  |
-| `cartOrdered`      | 409 `CART_ORDERED` (checkout, a stored cart's save)                  | an order was placed from the cart: forget it (`cart.discard()`)                                                                                                         |
-| `checkoutReplaced` | 409 `CHECKOUT_REPLACED` (checkout)                                   | the cart was checked out twice at once (another tab); only its newest checkout can be paid. Keep the cart and let them try again                                        |
-| `notTaking`        | 400 `STORE_NOT_TAKING_ORDERS` (checkout, a taxed quote, an upload)   | the shop can't take payment: no checkout. A quote without `includeTax` still prices the cart                                                                            |
-| `nothingToPay`     | 400 `NOTHING_TO_PAY` (checkout, a taxed quote)                       | a cart that comes to nothing; no checkout                                                                                                                               |
-| `tax`              | 503                                                                  | show subtotal and shipping, "Tax will be added at payment"; checkout may continue                                                                                       |
-| `rateLimited`      | 429 (any route)                                                      | "Too many requests just now. Try again in a moment." See [Rate limits](#rate-limits)                                                                                    |
-| `missing`          | 404                                                                  | the store or a listing is gone                                                                                                                                          |
-| `network`          | no answer                                                            | offline or blocked                                                                                                                                                      |
+| `kind`              | When                                                                 | What to do                                                                                                                                                                                                                                        |
+| ------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invalid`           | 400 naming a field or line (`FIELD_VALIDATION_ERROR`)                | show `message` by `field` / `lineIndex`; `lineSizes[i]` on a size input, `lineFields[i][key]` on a form field                                                                                                                                     |
+| …`needsAddress`     | 400 `ADDRESS_REQUIRED` (keyed `shippingAddress`, `field: "address"`) | the chosen method delivers and no address came with it: **keep the shopper's choice** and ask for the address                                                                                                                                     |
+| …`refetchShipping`  | 400 `DELIVERY_METHOD_UNAVAILABLE` / `STORE_HAS_NO_DELIVERY`          | the method no longer reaches this cart or address: drop the choice, ask for the options again                                                                                                                                                     |
+| …`needsShipping`    | 400 `DELIVERY_METHOD_REQUIRED`                                       | `includeTax` was sent with no method at a store that delivers: quote without it until a method is chosen                                                                                                                                          |
+| `closed`            | 400 `STORE_CLOSED`                                                   | the store has closed; stop the checkout                                                                                                                                                                                                           |
+| `belowMinimum`      | 400 `BELOW_MINIMUM_QUANTITY` (keyed `lines[i].quantity`)             | say `message` beside line `lineIndex` ("Screen print needs at least 4 pieces, and the cart has 1": it names the add-on when the minimum is the add-on's); keep the cart                                                                           |
+| `addonRequired`     | 400 `ADDON_REQUIRED` (keyed `lines`)                                 | an add-on is missing, or one of a group: `missingRequiredAddons` gives the `lines` to add (the hooks do) and what the shopper has `toChoose`                                                                                                      |
+| `priceUnavailable`  | 400 `PRICE_UNAVAILABLE` (keyed `lines[i].priceId`)                   | the shop has to fix the price: offer only "Remove" on line `lineIndex`                                                                                                                                                                            |
+| `cartOrdered`       | 409 `CART_ORDERED` (checkout, a stored cart's save)                  | an order was placed from the cart: forget it (`cart.discard()`)                                                                                                                                                                                   |
+| `checkoutReplaced`  | 409 `CHECKOUT_REPLACED` (checkout)                                   | the cart was checked out twice at once (another tab); only its newest checkout can be paid. Keep the cart and let them try again                                                                                                                  |
+| `paymentInProgress` | 409 `PAYMENT_IN_PROGRESS` (checkout)                                 | an earlier payment for this cart isn't confirmed yet, so they may have paid. Keep the cart and its token, say so, and let them press again (never by itself): the next answer is the same, `cartOrdered` (it was paid) or a new order (it wasn't) |
+| `notTaking`         | 400 `STORE_NOT_TAKING_ORDERS` (checkout, a taxed quote, an upload)   | the shop can't take payment: no checkout. A quote without `includeTax` still prices the cart                                                                                                                                                      |
+| `nothingToPay`      | 400 `NOTHING_TO_PAY` (checkout, a taxed quote)                       | a cart that comes to nothing; no checkout                                                                                                                                                                                                         |
+| `tax`               | 503                                                                  | show subtotal and shipping, "Tax will be added at payment"; checkout may continue                                                                                                                                                                 |
+| `rateLimited`       | 429 (any route)                                                      | "Too many requests just now. Try again in a moment." See [Rate limits](#rate-limits)                                                                                                                                                              |
+| `missing`           | 404                                                                  | the store or a listing is gone                                                                                                                                                                                                                    |
+| `network`           | no answer                                                            | offline or blocked                                                                                                                                                                                                                                |
 
 Every code is exported as a constant, and all of them as `STORE_ERROR_CODES`:
 
@@ -590,6 +599,7 @@ Every code is exported as a constant, and all of them as `STORE_ERROR_CODES`:
 | `PRICE_UNAVAILABLE`           | 400    | quote, checkout                         | `priceUnavailable`                       |
 | `CART_ORDERED`                | 409    | checkout, stored cart save              | `cartOrdered`                            |
 | `CHECKOUT_REPLACED`           | 409    | checkout                                | `checkoutReplaced`                       |
+| `PAYMENT_IN_PROGRESS`         | 409    | checkout                                | `paymentInProgress`                      |
 | `ORDER_NOT_PLACED`            | 409    | receipt                                 | `notPlaced`                              |
 
 `FIELD_VALIDATION_ERROR` comes with `details` keyed `lines[i].size`,
@@ -743,7 +753,8 @@ receiptAvailable(order)  receiptFileName(contentDisposition, orderNumber?)  save
 classifyReceiptError
 STORE_CLOSED  STORE_NOT_TAKING_ORDERS  NOTHING_TO_PAY  DELIVERY_METHOD_REQUIRED
 DELIVERY_METHOD_UNAVAILABLE  ADDRESS_REQUIRED  STORE_HAS_NO_DELIVERY  BELOW_MINIMUM_QUANTITY
-ADDON_REQUIRED  PRICE_UNAVAILABLE  CART_ORDERED  CHECKOUT_REPLACED  ORDER_NOT_PLACED
+ADDON_REQUIRED  PRICE_UNAVAILABLE  CART_ORDERED  CHECKOUT_REPLACED
+PAYMENT_IN_PROGRESS  ORDER_NOT_PLACED
 STORE_ERROR_CODES  // all of them; type StoreErrorCode
 formatMoney  priceText  formatRate  formatTier  formatSize  formatLinePricing
 rateHasAmounts  minQuantityText  minItemMeasureText  setupFeeText
@@ -776,18 +787,20 @@ pnpm format
 
 ## Releasing
 
-Not automated. To publish a version:
+Automatic: [`publish.yml`](.github/workflows/publish.yml) tests every push to
+`main`, then publishes the version in `package.json` if npm doesn't have it.
+A push that leaves the version alone is only tested. To release:
 
-1. Make sure you are on a clean, reviewed commit and logged in to npm as a
-   member of the `@bookingbutler` org (`npm whoami`; `npm org ls bookingbutler`).
-   The scope must exist on npm before the first publish.
-2. Bump the version: `npm version patch|minor|major` (commits and tags).
-3. Check what will ship: `pnpm build && npm pack --dry-run`.
-4. Publish: `npm publish` (`publishConfig.access` is `public`;
-   `prepublishOnly` runs typecheck, tests and build first). Add
-   `--provenance` when publishing from CI.
-5. Push the commit and tag: `git push --follow-tags`.
-6. Update the CDN version in any vanilla pages that pin it.
+1. `npm version patch|minor|major` on `main` (it commits and tags).
+2. `git push --follow-tags`, then watch the repository's Actions tab.
+3. Update the version in any page that pins it: a site gets the new one only
+   when its own dependency is raised.
+
+There is no npm token to keep. The package's settings on npmjs.com name this
+repository and `publish.yml` as its trusted publisher, with `npm publish`
+allowed. Renaming the file or the repository breaks that until it is changed
+there too. A version can never be published twice, so a mistake is fixed by
+releasing the next one.
 
 ## License
 
