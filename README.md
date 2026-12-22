@@ -353,9 +353,13 @@ instead of the page guessing.
 - **Save after each change**, after half a second (`CART_SAVE_DEBOUNCE_MS`),
   every line each time, one request at a time; whatever changed meanwhile
   is sent when it returns. `clear()` means "the shopper emptied the cart" and
-  saves it empty.
+  saves it empty. Until the server confirms a change, storage marks the
+  cart `unsaved`, so a change the page didn't get to send (a reload or a new
+  tab within that half second) is still the newest on the next load.
 - **Load.** `reload()` (and the first subscriber) reads it back
-  (`GET /carts/{token}`). The server's lines win; `name` and `options` are
+  (`GET /carts/{token}`). The server's lines win, unless storage holds a
+  change it never got: then that is sent instead (and a cart that was never
+  started is started). `name` and `options` are
   the listing's as they are now. A line it no longer sells is marked
   `unavailable` (the cart offers only "Remove"). A file answer whose upload
   the server no longer lists (it expired after a day, or another checkout

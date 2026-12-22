@@ -158,6 +158,13 @@ export function createCart(options: CreateCartOptions): CartStore {
   let revision = 0;
   /** The lines the server last confirmed, as sent; null when unknown. */
   let savedKey: string | null = null;
+  /**
+   * The lines changed since the server last confirmed them. Kept in storage
+   * too, so a change the page didn't get to save before it was left (a
+   * reload, a new tab) is still the newest on the next load: sent then,
+   * instead of being overwritten by the server's older copy.
+   */
+  let unsaved = false;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<void> | null = null;
   let changedWhileSaving = false;
@@ -171,20 +178,23 @@ export function createCart(options: CreateCartOptions): CartStore {
   /** The server keeps the cart only where the browser can keep its token. */
   const synced = () => client != null && storage() != null;
 
-  const read = (): { cart: Cart; token?: string } => {
+  const read = (): { cart: Cart; token?: string; unsaved: boolean } => {
     try {
       const raw = storage()?.getItem(storageKey);
-      if (!raw) return { cart: EMPTY_CART };
+      if (!raw) return { cart: EMPTY_CART, unsaved: false };
       const parsed: unknown = JSON.parse(raw);
-      const token =
-        parsed &&
-        typeof parsed === "object" &&
-        typeof (parsed as { token?: unknown }).token === "string"
-          ? (parsed as { token: string }).token
-          : undefined;
-      return { cart: sanitizeCart(parsed), ...(token ? { token } : {}) };
+      const record =
+        parsed && typeof parsed === "object"
+          ? (parsed as { token?: unknown; unsaved?: unknown })
+          : {};
+      const token = typeof record.token === "string" ? record.token : undefined;
+      return {
+        cart: sanitizeCart(parsed),
+        ...(token ? { token } : {}),
+        unsaved: record.unsaved === true,
+      };
     } catch {
-      return { cart: EMPTY_CART };
+      return { cart: EMPTY_CART, unsaved: false };
     }
   };
 
@@ -196,9 +206,11 @@ export function createCart(options: CreateCartOptions): CartStore {
       else
         s.setItem(
           storageKey,
-          JSON.stringify(
-            cartToken ? { token: cartToken, lines: cart.lines } : cart
-          )
+          JSON.stringify({
+            ...(cartToken ? { token: cartToken } : {}),
+            lines: cart.lines,
+            ...(unsaved ? { unsaved: true } : {}),
+          })
         );
     } catch {
       // Full or blocked storage: the cart still works for this visit.
@@ -217,6 +229,7 @@ export function createCart(options: CreateCartOptions): CartStore {
     const stored = read();
     cart = stored.cart;
     cartToken = stored.token;
+    unsaved = stored.unsaved;
   };
 
   const linesKey = (c: Cart) => JSON.stringify(checkoutLines(c));
@@ -227,6 +240,7 @@ export function createCart(options: CreateCartOptions): CartStore {
     saveTimer = undefined;
     cartToken = undefined;
     savedKey = null;
+    unsaved = false;
     revision += 1;
     const changed = cart.lines.length > 0;
     cart = EMPTY_CART;
@@ -238,6 +252,7 @@ export function createCart(options: CreateCartOptions): CartStore {
   const lost = () => {
     cartToken = undefined;
     savedKey = null;
+    unsaved = cart.lines.length > 0;
     write();
   };
 
@@ -258,8 +273,13 @@ export function createCart(options: CreateCartOptions): CartStore {
     }
     if (!client || !synced()) return Promise.resolve();
     const key = linesKey(cart);
-    if (cartToken ? key === savedKey : cart.lines.length === 0)
+    if (cartToken ? key === savedKey : cart.lines.length === 0) {
+      if (unsaved) {
+        unsaved = false;
+        write();
+      }
       return Promise.resolve();
+    }
     const body = { lines: checkoutLines(cart) };
     const token = cartToken;
     changedWhileSaving = false;
@@ -269,11 +289,11 @@ export function createCart(options: CreateCartOptions): CartStore {
     ).then(
       (res) => {
         if (cartToken !== token) return;
-        if (!token && res.token) {
-          cartToken = res.token;
-          write();
-        }
+        if (!token && res.token) cartToken = res.token;
         savedKey = key;
+        // Confirmed, unless the cart changed while the save was out.
+        unsaved = linesKey(cart) !== key;
+        write();
       },
       (err: unknown) => {
         if (cartToken !== token) return;
@@ -302,7 +322,13 @@ export function createCart(options: CreateCartOptions): CartStore {
   /** `GET` the stored cart and show it, unless the shopper changed it meanwhile. */
   const fetchStored = (): Promise<void> => {
     if (loading) return loading;
-    if (!client || !synced() || !cartToken) return Promise.resolve();
+    if (!client || !synced()) return Promise.resolve();
+    if (!cartToken) {
+      // Lines the server never got (the page was left before the cart was
+      // started): start it now.
+      if (unsaved && saveTimer === undefined && !saving) scheduleSave(0);
+      return Promise.resolve();
+    }
     const token = cartToken;
     const rev = revision;
     loading = client
@@ -316,6 +342,12 @@ export function createCart(options: CreateCartOptions): CartStore {
           }
           // Local edits since are newer, and on their way to the server.
           if (revision !== rev || saving || saveTimer !== undefined) return;
+          // A change this browser made but never saved (the page was left
+          // first) is newer than the server's copy: send it instead.
+          if (unsaved) {
+            scheduleSave(0);
+            return;
+          }
           const next = cartFromStored(cart, res.lines ?? []);
           savedKey = linesKey(next);
           if (JSON.stringify(next) === JSON.stringify(cart)) return;
@@ -355,6 +387,7 @@ export function createCart(options: CreateCartOptions): CartStore {
           if (lines.every((l, i) => l === cart.lines[i])) return;
           cart = sanitizeCart({ lines });
           revision += 1;
+          unsaved = true;
           write();
           emit();
           scheduleSave();
@@ -373,9 +406,11 @@ export function createCart(options: CreateCartOptions): CartStore {
       const next = read();
       cartToken = next.token;
       if (JSON.stringify(next.cart) === JSON.stringify(cart)) return;
-      // Another tab changed it, and saves it itself.
+      // Another tab changed it, and saves it itself (or, if it is closed
+      // first, the next load does: the change stays marked unsaved).
       cart = next.cart;
       savedKey = linesKey(cart);
+      unsaved = false;
       emit();
     };
     window.addEventListener("storage", onStorage);
@@ -388,6 +423,7 @@ export function createCart(options: CreateCartOptions): CartStore {
     if (result.ok && result.cart !== cart) {
       cart = result.cart;
       revision += 1;
+      if (synced()) unsaved = true;
       write();
       emit();
       scheduleSave();

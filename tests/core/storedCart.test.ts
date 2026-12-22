@@ -261,6 +261,113 @@ describe("stored cart", () => {
     expect(cart.token()).toBe("tok-1");
   });
 
+  it("a change not saved yet survives a reload: the browser's lines win, and are sent", async () => {
+    const storage = memoryStorage();
+    const two = [
+      { listingId: "listing-1", priceId: "price-1", quantity: 1 },
+      { listingId: "listing-2", priceId: "p2", quantity: 1 },
+    ];
+    // The server holds the cart as it was before the last change.
+    const { cart: first } = setup(
+      {
+        get: () => ({
+          body: stored([
+            {
+              listingId: "listing-1",
+              priceId: "price-1",
+              quantity: 1,
+              name: "Banner",
+              available: true,
+              uploads: [],
+            },
+          ]),
+        }),
+      },
+      storage
+    );
+    first.add(line());
+    await first.flush();
+    first.add(line({ listingId: "listing-2", priceId: "p2" }));
+    // The page reloads before the save goes out.
+    const { cart, of } = setup(
+      {
+        get: () => ({
+          body: stored([
+            {
+              listingId: "listing-1",
+              priceId: "price-1",
+              quantity: 1,
+              name: "Banner",
+              available: true,
+              uploads: [],
+            },
+          ]),
+        }),
+      },
+      storage
+    );
+    await cart.reload();
+    expect(cart.getSnapshot().lines).toHaveLength(2);
+    await cart.flush();
+    expect(of("PUT").at(-1)!.body).toEqual({ lines: two });
+
+    // Once saved, the server's lines win again.
+    const { cart: later } = setup(
+      {
+        get: () => ({
+          body: stored([
+            {
+              listingId: "listing-1",
+              priceId: "price-1",
+              quantity: 5,
+              name: "Banner",
+              available: true,
+              uploads: [],
+            },
+          ]),
+        }),
+      },
+      storage
+    );
+    await later.reload();
+    expect(later.getSnapshot().lines).toEqual([
+      expect.objectContaining({ quantity: 5 }),
+    ]);
+  });
+
+  it("a first add the server never got is started on the next load", async () => {
+    const storage = memoryStorage();
+    const { cart: first, of: firstCalls } = setup({}, storage);
+    first.add(line({ quantity: 2 }));
+    expect(firstCalls("POST")).toHaveLength(0);
+    // The page reloads before the cart is started.
+    const { cart, of } = setup({}, storage);
+    await cart.reload();
+    await cart.flush();
+    expect(of("POST")).toHaveLength(1);
+    expect(of("POST")[0]!.body).toEqual({
+      lines: [{ listingId: "listing-1", priceId: "price-1", quantity: 2 }],
+    });
+    expect(cart.token()).toBe("tok-1");
+  });
+
+  it("a cart ordered meanwhile is still forgotten, even with a change not saved", async () => {
+    const storage = memoryStorage();
+    const { cart: first } = setup({}, storage);
+    first.add(line());
+    await first.flush();
+    first.setQuantity(0, 2);
+    const { cart, of } = setup(
+      { get: () => ({ body: stored([], { status: "ordered" }) }) },
+      storage
+    );
+    await cart.reload();
+    expect(cart.getSnapshot()).toEqual(EMPTY_CART);
+    expect(cart.token()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(of("PUT")).toHaveLength(0);
+  });
+
   it("without storage the cart stays in memory and the server is never asked", async () => {
     const { cart, calls } = setup({}, null);
     cart.add(line());
