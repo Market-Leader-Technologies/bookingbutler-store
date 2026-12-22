@@ -1,6 +1,6 @@
 {
   "name": "@bookingbutler/store",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Put a BookingButler storefront on any website: listings, cart, server-priced quotes and checkout. Framework-free core plus a React kit.",
   "license": "MIT",
   "author": "Market Leader Technologies",

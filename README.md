@@ -242,7 +242,7 @@ No framework, no build step: the core is one ES module with no imports.
     cardPriceText,
     checkoutRequest,
     redirectToCheckout,
-  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.3.0/dist/index.js";
+  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.3.1/dist/index.js";
 
   const client = createStoreClient({ storeId: "…", baseUrl: "https://…" });
   const cart = createCart({ storeId: client.storeId, client });
