@@ -1,4 +1,22 @@
 /**
+ * The URL if it is an absolute http(s) one, else undefined: for a link or
+ * redirect taken from a response, so a tampered one can't run script.
+ */
+export function safeHttpUrl(
+  url: string | null | undefined
+): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:"
+      ? u.toString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Leaves the site for the order's hosted pay page (`checkoutUrl` from
  * `POST /checkout`): a full page load. The SDK never talks to the payment
  * provider itself; the pay page does.

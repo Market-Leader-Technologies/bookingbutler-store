@@ -5,10 +5,15 @@ import {
   answerSummary,
   askedChoices,
   cartLineKey,
-  hasQuotedLines,
+  cartLineGroups,
+  nothingPriced,
+  checkoutLabel,
+  checkoutMode,
   isAddonLine,
+  paysInParts,
+  quoteTotalsNote,
+  type CartLineGroup,
   isQuotedLine,
-  QUOTED_TOTALS_NOTE,
   rateHasAmounts,
   formatLinePricing,
   isBySize,
@@ -205,11 +210,11 @@ export function Cart({
   const working = !sizesMissing && !choicesMissing && !pricing.failed;
   const uploads = uploadsIn(lines.map((l) => l.answers));
   const currency = pricing.quote?.currency ?? cart.currency;
-  const splitsPayment = (pricing.quote?.lines ?? []).some(
-    (l) =>
-      l.paymentTiming === "deposit_at_checkout" ||
-      l.paymentTiming === "invoice_later"
-  );
+  // What a checkout will be (an order, one with lines held, or a request).
+  const mode = checkoutMode(pricing.quote);
+  const quoteRequest = mode === "quoteRequest";
+  const splitsPayment = paysInParts(pricing.quote);
+  const totalsNote = quoteTotalsNote(pricing.quote);
   const clearLineFailure = (index: number, merged: boolean) => {
     const placed = lineFailureOf(failure);
     if (placed && (merged || placed.lineIndex === index))
@@ -309,6 +314,314 @@ export function Cart({
     );
 
   const subtotal = pricing.subtotalCents;
+  /** One cart line's row (drawn in its group: paid now, or waiting). */
+  const renderLine = (line: CartLine, index: number) => {
+    const rowId = rowIds[index]!;
+    const key = cartLineKey(line);
+    const placed = lineFailure?.lineIndex === index ? lineFailure : null;
+    const flagged = placed != null;
+    const addon = isAddonLine(line);
+    const quoted = pricing.lines[index];
+    const parts = pricing.parts[index] ?? [];
+    const amount = pricing.amounts[index];
+    // Still to be quoted by the shop: its 0 is never a price.
+    const pending = isQuotedLine(quoted) || parts.some((p) => isQuotedLine(p));
+    // Only "Remove" for a line that can't be bought: no longer sold,
+    // or a price the shop has to fix.
+    const removeOnly =
+      line.unavailable === true || placed?.kind === "priceUnavailable";
+    const form = line.form ?? [];
+    const fieldErrors = {
+      ...Object.fromEntries(
+        (line.expiredUploads ?? []).map((k) => [k, EXPIRED_UPLOAD_MESSAGE])
+      ),
+      ...feedback.lineErrors[key],
+      ...(pricing.failure?.kind === "invalid"
+        ? pricing.failure.lineFields?.[index]
+        : undefined),
+      ...invalid?.lineFields?.[index],
+    };
+    const hasFieldErrors = Object.keys(fieldErrors).length > 0;
+    const open = openLines[key] === true || hasFieldErrors;
+    const size = lineSizeQuestion(line, sizeDrafts[rowId], locale);
+    const asks = rateChoicesFor(lineAsk(line), form);
+    // A required add-on goes when its listing's last item does, or
+    // while the cart has it at another place too.
+    const locked =
+      addon &&
+      line.required === true &&
+      !removeOnly &&
+      !lines.some(
+        (l, i) =>
+          i !== index &&
+          l.listingId === line.listingId &&
+          l.priceId === line.priceId
+      );
+    const sizeError =
+      invalid?.lineSizes?.[index] ??
+      pricing.sizeErrors?.[index] ??
+      (lineNeedsSize(line)
+        ? "Enter the size you need to see the price."
+        : size.check.ok
+          ? undefined
+          : size.check.message);
+    const terms = quoted?.paymentTiming
+      ? quotedTermsText(quoted, line.currency, { locale })
+      : paymentTermsText(line, line.currency, { locale });
+    const refund = quoted?.paymentTiming
+      ? quotedRefundText(quoted)
+      : depositRefundText(line);
+    const breakdown = formatLinePricing(quoted?.pricing, line.currency, {
+      locale,
+    });
+    const extrasText = (q: QuoteLine | undefined) =>
+      pricingExtrasText(q?.pricing, line.currency, { locale });
+    const summary = form
+      .map((field) => ({
+        field,
+        text: answerSummary(field, line.answers?.[field.fieldKey ?? ""]),
+      }))
+      .filter((a) => a.text);
+    return (
+      <li
+        key={rowId}
+        data-group={groupOf.get(index)}
+        className="bb-cart__line"
+        data-kind={addon ? "addon" : undefined}
+        data-unavailable={line.unavailable ? "" : undefined}
+        data-invalid={flagged || hasFieldErrors ? "" : undefined}
+        data-state={
+          pending
+            ? "quoted"
+            : amount != null
+              ? "priced"
+              : lineNeedsSize(line)
+                ? "needs-size"
+                : lineNeedsChoice(line)
+                  ? "needs-choice"
+                  : "pricing"
+        }
+      >
+        <div className="bb-cart__line-head">
+          <span
+            className="bb-cart__thumb"
+            data-empty={line.imageUrl ? undefined : ""}
+          >
+            {line.imageUrl && <img src={line.imageUrl} alt="" />}
+          </span>
+          <div className="bb-cart__line-info">
+            <p className="bb-cart__name">{line.name}</p>
+            {line.optionLabel && <p className="bb-hint">{line.optionLabel}</p>}
+            {/* Where the pickers can't be drawn, what was chosen is still said. */}
+            {line.rateChoices && asks.length === 0 && (
+              <p className="bb-hint">{rateChoicesText(line.rateChoices)}</p>
+            )}
+            {line.unavailable ? (
+              <p className="bb-error">
+                No longer sold. Remove it to check out the rest.
+              </p>
+            ) : addon ? (
+              quoted?.quantity != null &&
+              parts.length === 0 && (
+                <p className="bb-hint">
+                  For {quoted.quantity}{" "}
+                  {quoted.quantity === 1 ? "item" : "items"}
+                </p>
+              )
+            ) : line.quoted || pending ? null : quoted?.unitAmountCents !=
+                null && !(line.rate && isBySize(line.rate)) ? (
+              // The quote's figure: the price a pricing matrix sets
+              // depends on every line of the listing.
+              <p className="bb-hint">
+                <Money
+                  cents={quoted.unitAmountCents}
+                  currency={line.currency}
+                />{" "}
+                each
+              </p>
+            ) : line.rate ? (
+              rateHasAmounts(line.rate) && (
+                <p className="bb-hint">{priceText(line, { locale })}</p>
+              )
+            ) : line.unitAmountCents > 0 ? (
+              <p className="bb-hint">{`${priceText(line, { locale })} each`}</p>
+            ) : null}
+            {line.rate && !addon && (
+              <RateTable rate={line.rate} currency={line.currency} />
+            )}
+            {terms && (
+              <p className="bb-cart__terms">
+                {terms}
+                {refund && <span className="bb-hint"> {refund}</span>}
+              </p>
+            )}
+          </div>
+        </div>
+        {!removeOnly &&
+          asks.map((choice, i) => (
+            <RateChoicePicker
+              key={choice.name}
+              choice={choice}
+              value={line.rateChoices?.[choice.name]}
+              onChange={(v) => setRateChoice(index, line, choice.name, v)}
+              id={`bb-cart-${rowId}-ask-${i}`}
+              error={
+                line.rateChoices?.[choice.name]
+                  ? undefined
+                  : `Choose ${choice.name} to see the price.`
+              }
+            />
+          ))}
+        {form.length > 0 && !removeOnly && (
+          <div className="bb-cart__details">
+            {!open && summary.length > 0 && (
+              <dl className="bb-cart__answers">
+                {summary.map(({ field, text }) => (
+                  <div key={field.fieldKey}>
+                    <dt>{field.name || field.fieldKey}: </dt>
+                    <dd>{text}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            <button
+              type="button"
+              className="bb-button bb-button--ghost"
+              aria-expanded={open}
+              onClick={() =>
+                setOpenLines((prev) => ({ ...prev, [key]: !open }))
+              }
+            >
+              {open
+                ? "Done"
+                : summary.length > 0
+                  ? "Change details"
+                  : "Add details"}
+            </button>
+            {open && (
+              <LineFieldsForm
+                fields={form}
+                drafts={line.answers ?? {}}
+                onChange={(answers) => setAnswers(index, line, rowId, answers)}
+                errors={fieldErrors}
+                formKey={rowId}
+                idPrefix={`bb-cart-${rowId}`}
+                price={{
+                  ...(line.rate ? { rate: line.rate } : {}),
+                  currency: line.currency,
+                }}
+                reusable={uploads}
+              />
+            )}
+          </div>
+        )}
+        {size.offered && !removeOnly && (
+          <SizeInput
+            basis={size.basis}
+            sides={size.sides}
+            hint={size.hint}
+            value={size.draft}
+            onChange={(next) => setSize(index, line, rowId, next)}
+            idPrefix={`bb-cart-${rowId}-size`}
+            error={sizeError}
+          />
+        )}
+        <div className="bb-cart__line-foot">
+          {/* An add-on is charged for its listing's items: no quantity of its own. */}
+          {!addon && !removeOnly && quoted?.kind !== "addon" && (
+            <QuantityStepper
+              value={line.quantity}
+              onChange={(n) => setQuantity(index, n)}
+              name={line.name}
+              max={MAX_LINE_QUANTITY}
+            />
+          )}
+          {!locked && (
+            <button
+              type="button"
+              className="bb-button bb-button--ghost bb-cart__remove"
+              aria-label={`Remove ${line.name}`}
+              onClick={() => {
+                cart.remove(index);
+                feedback.set({ failure: null });
+                setLineMessage(null);
+              }}
+            >
+              Remove
+            </button>
+          )}
+          <span className="bb-cart__amount">
+            {amount != null && quoted ? (
+              <LineAmount
+                line={quoted}
+                parts={parts}
+                cents={amount}
+                currency={line.currency}
+              />
+            ) : working ? (
+              <Spinner label="Working out the price" />
+            ) : (
+              "—"
+            )}
+            {/* Charged apart on some of the items: what each part is. */}
+            {parts.map((part, i) => (
+              <span key={i} className="bb-cart__part bb-hint">
+                <span>
+                  {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
+                </span>
+                <LineAmount line={part} currency={line.currency} />
+                {extrasText(part) && (
+                  <span className="bb-cart__breakdown">{extrasText(part)}</span>
+                )}
+              </span>
+            ))}
+            {parts.length === 0 && breakdown && (
+              <span className="bb-hint bb-cart__breakdown">{breakdown}</span>
+            )}
+            {parts.length === 0 && extrasText(quoted) && (
+              <span className="bb-hint bb-cart__breakdown">
+                {extrasText(quoted)}
+              </span>
+            )}
+          </span>
+        </div>
+        {placed &&
+          !(placed.kind === "invalid" && placed.fieldKey) &&
+          !(
+            placed.kind === "invalid" &&
+            placed.lineSizes?.[index] &&
+            size.offered
+          ) && (
+            <p className="bb-error" role="alert">
+              {placed.message}
+            </p>
+          )}
+      </li>
+    );
+  };
+  /** A row the quote adds (a setup fee), charged once. */
+  const renderExtra = (extra: QuoteLine, i: number) => (
+    // Setup fees: rows the quote adds, charged once.
+    <li
+      key={`extra-${i}`}
+      className="bb-cart__line bb-cart__line--extra"
+      data-kind={extra.kind}
+    >
+      <div className="bb-cart__line-foot">
+        <span className="bb-cart__name">{extra.name}</span>
+        <span className="bb-cart__amount">
+          <LineAmount line={extra} currency={currency} />
+        </span>
+      </div>
+    </li>
+  );
+  // Paid now and waiting for a quote, held still while repricing. One
+  // list: a row never changes parent, so its inputs and uploads live on.
+  const groups = cartLineGroups(pricing, lines);
+  const extraIndex = (x: QuoteLine) => pricing.extraLines.indexOf(x);
+  const groupOf = new Map<number, CartLineGroup["kind"]>();
+  for (const g of groups) for (const i of g.indexes) groupOf.set(i, g.kind);
+
   return (
     <section
       className={cx("bb-cart", className)}
@@ -322,319 +635,19 @@ export function Cart({
         {title}
       </h2>
       <ul className="bb-cart__lines">
-        {lines.map((line, index) => {
-          const rowId = rowIds[index]!;
-          const key = cartLineKey(line);
-          const placed = lineFailure?.lineIndex === index ? lineFailure : null;
-          const flagged = placed != null;
-          const addon = isAddonLine(line);
-          const quoted = pricing.lines[index];
-          const parts = pricing.parts[index] ?? [];
-          const amount = pricing.amounts[index];
-          // Still to be quoted by the shop: its 0 is never a price.
-          const pending =
-            isQuotedLine(quoted) || parts.some((p) => isQuotedLine(p));
-          // Only "Remove" for a line that can't be bought: no longer sold,
-          // or a price the shop has to fix.
-          const removeOnly =
-            line.unavailable === true || placed?.kind === "priceUnavailable";
-          const form = line.form ?? [];
-          const fieldErrors = {
-            ...Object.fromEntries(
-              (line.expiredUploads ?? []).map((k) => [
-                k,
-                EXPIRED_UPLOAD_MESSAGE,
-              ])
-            ),
-            ...feedback.lineErrors[key],
-            ...(pricing.failure?.kind === "invalid"
-              ? pricing.failure.lineFields?.[index]
-              : undefined),
-            ...invalid?.lineFields?.[index],
-          };
-          const hasFieldErrors = Object.keys(fieldErrors).length > 0;
-          const open = openLines[key] === true || hasFieldErrors;
-          const size = lineSizeQuestion(line, sizeDrafts[rowId], locale);
-          const asks = rateChoicesFor(lineAsk(line), form);
-          // A required add-on goes when its listing's last item does, or
-          // while the cart has it at another place too.
-          const locked =
-            addon &&
-            line.required === true &&
-            !removeOnly &&
-            !lines.some(
-              (l, i) =>
-                i !== index &&
-                l.listingId === line.listingId &&
-                l.priceId === line.priceId
-            );
-          const sizeError =
-            invalid?.lineSizes?.[index] ??
-            pricing.sizeErrors?.[index] ??
-            (lineNeedsSize(line)
-              ? "Enter the size you need to see the price."
-              : size.check.ok
-                ? undefined
-                : size.check.message);
-          const terms = quoted?.paymentTiming
-            ? quotedTermsText(quoted, line.currency, { locale })
-            : paymentTermsText(line, line.currency, { locale });
-          const refund = quoted?.paymentTiming
-            ? quotedRefundText(quoted)
-            : depositRefundText(line);
-          const breakdown = formatLinePricing(quoted?.pricing, line.currency, {
-            locale,
-          });
-          const extrasText = (q: QuoteLine | undefined) =>
-            pricingExtrasText(q?.pricing, line.currency, { locale });
-          const summary = form
-            .map((field) => ({
-              field,
-              text: answerSummary(field, line.answers?.[field.fieldKey ?? ""]),
-            }))
-            .filter((a) => a.text);
-          return (
+        {groups.flatMap((g) => [
+          g.label ? (
             <li
-              key={rowId}
-              className="bb-cart__line"
-              data-kind={addon ? "addon" : undefined}
-              data-unavailable={line.unavailable ? "" : undefined}
-              data-invalid={flagged || hasFieldErrors ? "" : undefined}
-              data-state={
-                pending
-                  ? "quoted"
-                  : amount != null
-                    ? "priced"
-                    : lineNeedsSize(line)
-                      ? "needs-size"
-                      : lineNeedsChoice(line)
-                        ? "needs-choice"
-                        : "pricing"
-              }
+              key={`group-${g.kind}`}
+              className="bb-cart__group"
+              data-group={g.kind}
             >
-              <div className="bb-cart__line-head">
-                <span
-                  className="bb-cart__thumb"
-                  data-empty={line.imageUrl ? undefined : ""}
-                >
-                  {line.imageUrl && <img src={line.imageUrl} alt="" />}
-                </span>
-                <div className="bb-cart__line-info">
-                  <p className="bb-cart__name">{line.name}</p>
-                  {line.optionLabel && (
-                    <p className="bb-hint">{line.optionLabel}</p>
-                  )}
-                  {/* Where the pickers can't be drawn, what was chosen is still said. */}
-                  {line.rateChoices && asks.length === 0 && (
-                    <p className="bb-hint">
-                      {rateChoicesText(line.rateChoices)}
-                    </p>
-                  )}
-                  {line.unavailable ? (
-                    <p className="bb-error">
-                      No longer sold. Remove it to check out the rest.
-                    </p>
-                  ) : addon ? (
-                    quoted?.quantity != null &&
-                    parts.length === 0 && (
-                      <p className="bb-hint">
-                        For {quoted.quantity}{" "}
-                        {quoted.quantity === 1 ? "item" : "items"}
-                      </p>
-                    )
-                  ) : line.quoted || pending ? null : quoted?.unitAmountCents !=
-                      null && !(line.rate && isBySize(line.rate)) ? (
-                    // The quote's figure: the price a pricing matrix sets
-                    // depends on every line of the listing.
-                    <p className="bb-hint">
-                      <Money
-                        cents={quoted.unitAmountCents}
-                        currency={line.currency}
-                      />{" "}
-                      each
-                    </p>
-                  ) : line.rate ? (
-                    rateHasAmounts(line.rate) && (
-                      <p className="bb-hint">{priceText(line, { locale })}</p>
-                    )
-                  ) : line.unitAmountCents > 0 ? (
-                    <p className="bb-hint">
-                      {`${priceText(line, { locale })} each`}
-                    </p>
-                  ) : null}
-                  {line.rate && !addon && (
-                    <RateTable rate={line.rate} currency={line.currency} />
-                  )}
-                  {terms && (
-                    <p className="bb-cart__terms">
-                      {terms}
-                      {refund && <span className="bb-hint"> {refund}</span>}
-                    </p>
-                  )}
-                </div>
-              </div>
-              {!removeOnly &&
-                asks.map((choice, i) => (
-                  <RateChoicePicker
-                    key={choice.name}
-                    choice={choice}
-                    value={line.rateChoices?.[choice.name]}
-                    onChange={(v) => setRateChoice(index, line, choice.name, v)}
-                    id={`bb-cart-${rowId}-ask-${i}`}
-                    error={
-                      line.rateChoices?.[choice.name]
-                        ? undefined
-                        : `Choose ${choice.name} to see the price.`
-                    }
-                  />
-                ))}
-              {form.length > 0 && !removeOnly && (
-                <div className="bb-cart__details">
-                  {!open && summary.length > 0 && (
-                    <dl className="bb-cart__answers">
-                      {summary.map(({ field, text }) => (
-                        <div key={field.fieldKey}>
-                          <dt>{field.name || field.fieldKey}: </dt>
-                          <dd>{text}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
-                  <button
-                    type="button"
-                    className="bb-button bb-button--ghost"
-                    aria-expanded={open}
-                    onClick={() =>
-                      setOpenLines((prev) => ({ ...prev, [key]: !open }))
-                    }
-                  >
-                    {open
-                      ? "Done"
-                      : summary.length > 0
-                        ? "Change details"
-                        : "Add details"}
-                  </button>
-                  {open && (
-                    <LineFieldsForm
-                      fields={form}
-                      drafts={line.answers ?? {}}
-                      onChange={(answers) =>
-                        setAnswers(index, line, rowId, answers)
-                      }
-                      errors={fieldErrors}
-                      formKey={rowId}
-                      idPrefix={`bb-cart-${rowId}`}
-                      price={{
-                        ...(line.rate ? { rate: line.rate } : {}),
-                        currency: line.currency,
-                      }}
-                      reusable={uploads}
-                    />
-                  )}
-                </div>
-              )}
-              {size.offered && !removeOnly && (
-                <SizeInput
-                  basis={size.basis}
-                  sides={size.sides}
-                  hint={size.hint}
-                  value={size.draft}
-                  onChange={(next) => setSize(index, line, rowId, next)}
-                  idPrefix={`bb-cart-${rowId}-size`}
-                  error={sizeError}
-                />
-              )}
-              <div className="bb-cart__line-foot">
-                {/* An add-on is charged for its listing's items: no quantity of its own. */}
-                {!addon && !removeOnly && quoted?.kind !== "addon" && (
-                  <QuantityStepper
-                    value={line.quantity}
-                    onChange={(n) => setQuantity(index, n)}
-                    name={line.name}
-                    max={MAX_LINE_QUANTITY}
-                  />
-                )}
-                {!locked && (
-                  <button
-                    type="button"
-                    className="bb-button bb-button--ghost bb-cart__remove"
-                    aria-label={`Remove ${line.name}`}
-                    onClick={() => {
-                      cart.remove(index);
-                      feedback.set({ failure: null });
-                      setLineMessage(null);
-                    }}
-                  >
-                    Remove
-                  </button>
-                )}
-                <span className="bb-cart__amount">
-                  {amount != null && quoted ? (
-                    <LineAmount
-                      line={pending ? { quoteStatus: "pending" } : quoted}
-                      cents={amount}
-                      currency={line.currency}
-                    />
-                  ) : working ? (
-                    <Spinner label="Working out the price" />
-                  ) : (
-                    "—"
-                  )}
-                  {/* Charged apart on some of the items: what each part is. */}
-                  {parts.map((part, i) => (
-                    <span key={i} className="bb-cart__part bb-hint">
-                      <span>
-                        {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
-                      </span>
-                      <LineAmount line={part} currency={line.currency} />
-                      {extrasText(part) && (
-                        <span className="bb-cart__breakdown">
-                          {extrasText(part)}
-                        </span>
-                      )}
-                    </span>
-                  ))}
-                  {parts.length === 0 && breakdown && (
-                    <span className="bb-hint bb-cart__breakdown">
-                      {breakdown}
-                    </span>
-                  )}
-                  {parts.length === 0 && extrasText(quoted) && (
-                    <span className="bb-hint bb-cart__breakdown">
-                      {extrasText(quoted)}
-                    </span>
-                  )}
-                </span>
-              </div>
-              {placed &&
-                !(placed.kind === "invalid" && placed.fieldKey) &&
-                !(
-                  placed.kind === "invalid" &&
-                  placed.lineSizes?.[index] &&
-                  size.offered
-                ) && (
-                  <p className="bb-error" role="alert">
-                    {placed.message}
-                  </p>
-                )}
+              {g.label}
             </li>
-          );
-        })}
-        {pricing.extraLines.map((extra, i) => (
-          // Setup fees: rows the quote adds, charged once.
-          <li
-            key={`extra-${i}`}
-            className="bb-cart__line bb-cart__line--extra"
-            data-kind={extra.kind}
-          >
-            <div className="bb-cart__line-foot">
-              <span className="bb-cart__name">{extra.name}</span>
-              <span className="bb-cart__amount">
-                <LineAmount line={extra} currency={currency} />
-              </span>
-            </div>
-          </li>
-        ))}
+          ) : null,
+          ...g.indexes.map((index) => renderLine(lines[index]!, index)),
+          ...g.extraLines.map((x) => renderExtra(x, extraIndex(x))),
+        ])}
       </ul>
       {lineMessage && (
         <p className="bb-error" role="alert">
@@ -642,18 +655,21 @@ export function Cart({
         </p>
       )}
       <dl className="bb-totals">
-        <div className="bb-totals__row">
-          <dt>Subtotal</dt>
-          <dd>
-            {subtotal != null ? (
-              <Money cents={subtotal} currency={currency} />
-            ) : working ? (
-              <Spinner label="Working out the subtotal" />
-            ) : (
-              "—"
-            )}
-          </dd>
-        </div>
+        {/* Nothing priced yet: a subtotal of 0 would read as free. */}
+        {!nothingPriced(pricing.quote) && (
+          <div className="bb-totals__row">
+            <dt>Subtotal</dt>
+            <dd>
+              {subtotal != null ? (
+                <Money cents={subtotal} currency={currency} />
+              ) : working ? (
+                <Spinner label="Working out the subtotal" />
+              ) : (
+                "—"
+              )}
+            </dd>
+          </div>
+        )}
         {pricing.quote && splitsPayment && (
           <>
             <div className="bb-totals__row">
@@ -672,12 +688,14 @@ export function Cart({
         )}
         <div className="bb-totals__row bb-totals__row--note">
           <dt>Total</dt>
-          <dd>Tax and delivery at checkout</dd>
+          <dd>
+            {quoteRequest
+              ? "Delivery at checkout, tax on your invoice"
+              : "Tax and delivery at checkout"}
+          </dd>
         </div>
       </dl>
-      {pricing.quote && hasQuotedLines(pricing.quote.lines ?? []) && (
-        <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
-      )}
+      {totalsNote && <p className="bb-hint bb-totals__note">{totalsNote}</p>}
       {toChoose.length > 0 && (
         <div className="bb-alert" role="alert">
           {toChoose.map((missing, i) => (
@@ -724,7 +742,7 @@ export function Cart({
         )}
         {checkoutHref && (
           <Link href={checkoutHref} className="bb-button bb-button--primary">
-            Check out
+            {quoteRequest ? checkoutLabel(mode) : "Check out"}
           </Link>
         )}
       </div>

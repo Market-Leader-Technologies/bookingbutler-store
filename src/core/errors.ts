@@ -592,14 +592,23 @@ export function classifyError(
         : capitalize(text || "Check your cart and details, then try again."),
     };
   }
-  const fallbackMessage = isStoreApiError(error)
-    ? error.serverMessage
-    : error instanceof Error
-      ? error.message
-      : "";
+  // A server error's text is for the shop's developers (it can name a
+  // database column), never for a shopper: said in plain words instead.
+  const serverError = isStoreApiError(error) && error.status >= 500;
+  const fallbackMessage = serverError
+    ? ""
+    : isStoreApiError(error)
+      ? error.serverMessage
+      : error instanceof Error
+        ? error.message
+        : "";
   return {
     kind: "other",
-    message: fallbackMessage || "Something went wrong. Try again.",
+    message:
+      fallbackMessage ||
+      (serverError
+        ? "Something went wrong on our side. Nothing was charged. Try again in a moment."
+        : "Something went wrong. Try again."),
   };
 }
 

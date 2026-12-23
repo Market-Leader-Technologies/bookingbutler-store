@@ -9,11 +9,10 @@ import {
   cartLineDetail,
   listingDocuments,
   MAX_LINE_QUANTITY,
-  hasQuotedLines,
+  quoteTotalsNote,
   isQuotedLine,
   pickedChoices,
   priceText,
-  QUOTED_TOTALS_NOTE,
   quotedPartLabel,
   refusalMessage,
   sameLine,
@@ -307,6 +306,9 @@ function LinePrice({ s }: { s: ListingSelection }) {
     where: where && ` on ${where}`,
     amountCents: l.amountCents,
     ...(l.quoteStatus ? { quoteStatus: l.quoteStatus } : {}),
+    ...(l.listedAmountCents != null
+      ? { listedAmountCents: l.listedAmountCents }
+      : {}),
   });
   const more = [
     ...quote.addonLines.flatMap((l, i) => {
@@ -372,8 +374,11 @@ function LinePrice({ s }: { s: ListingSelection }) {
             </dd>
           </div>
         </dl>
-        {hasQuotedLines([line, ...more]) && (
-          <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+        {/* The whole listing asked for, or the rest waiting: said apart. */}
+        {quoteTotalsNote(quote.quote) && (
+          <p className="bb-hint bb-totals__note">
+            {quoteTotalsNote(quote.quote)}
+          </p>
         )}
       </div>
     );

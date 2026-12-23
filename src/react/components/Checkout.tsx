@@ -2,22 +2,30 @@
 
 import { useId, type ReactNode } from "react";
 import {
+  nothingPriced,
+  cartLineGroups,
   cartLineName,
-  hasQuotedLines,
+  quoteTotalsNote,
+  type CartLineGroup,
   isQuotedLine,
-  QUOTED_TOTALS_NOTE,
+  QUOTE_REQUEST_LABEL,
+  QUOTE_REQUEST_TAX_TEXT,
   quotedPartLabel,
   shippingChargeText,
   type Address,
+  type CartLine,
   type CurrencyCode,
   type Order,
   type Quote,
+  type QuoteLine,
+  type QuoteRequested,
   type ShippingOption,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
 import { useCart, useLocale, type CartQuoteResult } from "../useCart";
 import { useCheckout, type UseCheckoutResult } from "../useCheckout";
 import { cx, LineAmount, Money, Spinner } from "./primitives";
+import { QuoteRequestConfirmation } from "./QuoteRequestConfirmation";
 
 const ADDRESS_FIELDS: {
   key: keyof Address;
@@ -48,11 +56,26 @@ const ADDRESS_FIELDS: {
 export interface CheckoutProps {
   /** Instead of redirecting to the pay page (it is yours to redirect then). */
   onCheckout?: (checkoutUrl: string, order: Order) => void;
+  /**
+   * Called after a checkout asked the shop for a quote (no order, nothing
+   * charged). The form shows `<QuoteRequestConfirmation>` either way.
+   */
+  onQuoteRequested?: (request: QuoteRequested) => void;
   /** Where "Edit cart" links in the order summary. */
   cartHref?: string;
   className?: string;
   /** The button's text. Default "Continue to payment". */
   submitLabel?: ReactNode;
+  /**
+   * The button's text when the quote says the cart is asked for, not
+   * ordered (`quoteRequest`). Default "Request a quote".
+   */
+  requestLabel?: ReactNode;
+  /**
+   * The button's text until the cart's quote answers, while nobody knows
+   * yet which of the two it is (the button is disabled). Default "Check out".
+   */
+  pendingLabel?: ReactNode;
   /** Draw the order summary (lines and their amounts). Default true. */
   showSummary?: boolean;
 }
@@ -62,21 +85,50 @@ export interface CheckoutProps {
  * and the server's totals. The total is quoted with `includeTax` only once
  * delivery is chosen and addressed; until then it says what it needs.
  * "Continue to payment" makes the order and sends the shopper to its hosted
- * pay page; the cart is emptied then.
+ * pay page; the cart is emptied then. A cart the shop has to price first
+ * (the quote's `quoteRequest`) says "Request a quote" with no payment step;
+ * submitting asks for the quote and shows a confirmation in place of the
+ * form.
  */
 export function Checkout({
   onCheckout,
+  onQuoteRequested,
   cartHref,
   className,
   submitLabel = "Continue to payment",
+  requestLabel = QUOTE_REQUEST_LABEL,
+  pendingLabel = "Check out",
   showSummary = true,
 }: CheckoutProps) {
-  const c = useCheckout(onCheckout ? { onCheckout } : {});
+  const c = useCheckout({
+    ...(onCheckout ? { onCheckout } : {}),
+    ...(onQuoteRequested ? { onQuoteRequested } : {}),
+  });
   const cart = useCart();
   const { Link, paths } = useStoreContext();
   cartHref ??= paths.cart;
   const uid = useId().replace(/:/g, "");
   const id = (name: string) => `bb-co-${uid}-${name}`;
+
+  if (c.quoteRequested)
+    return (
+      <>
+        <QuoteRequestConfirmation
+          request={c.quoteRequested}
+          {...(className ? { className } : {})}
+        />
+        {!cart.isEmpty && (
+          // Added while the request was out: not in it, still in the cart.
+          <button
+            type="button"
+            className="bb-button bb-button--secondary"
+            onClick={c.dismissQuoteRequested}
+          >
+            Continue with the rest of your cart
+          </button>
+        )}
+      </>
+    );
 
   if (cart.isEmpty)
     return (
@@ -113,7 +165,7 @@ export function Checkout({
       }}
     >
       <h2 id={id("title")} className="bb-checkout__title">
-        Checkout
+        {c.quoteRequest ? QUOTE_REQUEST_LABEL : "Checkout"}
       </h2>
 
       {showSummary && (
@@ -150,7 +202,11 @@ export function Checkout({
           type="email"
           inputMode="email"
           autoComplete="email"
-          hint="Your receipt is sent here."
+          hint={
+            c.quoteRequest
+              ? "The shop uses this to reach you about your quote."
+              : "Your receipt is sent here."
+          }
         />
         <ContactField
           c={c}
@@ -201,7 +257,15 @@ export function Checkout({
         disabled={!c.canSubmit}
         aria-busy={c.submitting || undefined}
       >
-        {c.submitting ? "Going to payment…" : submitLabel}
+        {c.submitting
+          ? c.quoteRequest
+            ? "Sending your request…"
+            : "Going to payment…"
+          : !c.outcomeKnown
+            ? pendingLabel
+            : c.quoteRequest
+              ? requestLabel
+              : submitLabel}
       </button>
     </form>
   );
@@ -221,81 +285,94 @@ function OrderSummary({
   const { lines } = useCart();
   // The taxed quote's lines when it is current, else the cart quote's.
   const quoted: CartQuoteResult = c.taxed.quote ? c.taxed : c.goods;
+  const renderLine = (line: CartLine, i: number) => {
+    const q = quoted.lines[i];
+    const amount = quoted.amounts[i];
+    const placed =
+      c.failure &&
+      (c.failure.kind === "invalid" ||
+        c.failure.kind === "belowMinimum" ||
+        c.failure.kind === "priceUnavailable") &&
+      c.failure.lineIndex === i
+        ? c.failure
+        : null;
+    const flagged = placed != null;
+    // An add-on charged apart on some of the items: what each part is.
+    const parts = quoted.parts[i] ?? [];
+    // An add-on is charged for its listing's items, as the quote says.
+    const count =
+      line.kind === "addon" || q?.kind === "addon"
+        ? q?.quantity
+        : line.quantity;
+    return (
+      <li
+        key={i}
+        data-group={groupOf.get(i)}
+        className="bb-summary__line"
+        data-invalid={flagged ? "" : undefined}
+      >
+        <span className="bb-summary__name">
+          {cartLineName(line)}
+          {count != null && parts.length === 0 ? ` × ${count}` : ""}
+        </span>
+        <span className="bb-summary__amount">
+          {amount != null && q ? (
+            <LineAmount
+              line={q}
+              parts={parts}
+              cents={amount}
+              currency={currency}
+            />
+          ) : (
+            "—"
+          )}
+          {parts.map((part, j) => (
+            <span key={j} className="bb-cart__part bb-hint">
+              <span>
+                {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
+              </span>
+              <LineAmount line={part} currency={currency} />
+            </span>
+          ))}
+        </span>
+        {flagged && (
+          <span className="bb-error" role="alert">
+            {placed!.message}
+          </span>
+        )}
+      </li>
+    );
+  };
+  const renderExtra = (extra: QuoteLine, i: number) => (
+    <li key={`extra-${i}`} className="bb-summary__line" data-kind={extra.kind}>
+      <span className="bb-summary__name">{extra.name}</span>
+      <span className="bb-summary__amount">
+        <LineAmount line={extra} currency={currency} />
+      </span>
+    </li>
+  );
+  // Paid now and waiting for a quote, in one list (see `cartLineGroups`).
+  const groups = cartLineGroups(quoted, lines);
+  const groupOf = new Map<number, CartLineGroup["kind"]>();
+  for (const g of groups) for (const i of g.indexes) groupOf.set(i, g.kind);
   return (
     <section className="bb-summary" aria-label="Order summary">
       <ul className="bb-summary__lines">
-        {lines.map((line, i) => {
-          const q = quoted.lines[i];
-          const amount = quoted.amounts[i];
-          const placed =
-            c.failure &&
-            (c.failure.kind === "invalid" ||
-              c.failure.kind === "belowMinimum" ||
-              c.failure.kind === "priceUnavailable") &&
-            c.failure.lineIndex === i
-              ? c.failure
-              : null;
-          const flagged = placed != null;
-          // An add-on charged apart on some of the items: what each part is.
-          const parts = quoted.parts[i] ?? [];
-          // An add-on is charged for its listing's items, as the quote says.
-          const count =
-            line.kind === "addon" || q?.kind === "addon"
-              ? q?.quantity
-              : line.quantity;
-          return (
+        {groups.flatMap((g) => [
+          g.label ? (
             <li
-              key={i}
-              className="bb-summary__line"
-              data-invalid={flagged ? "" : undefined}
+              key={`group-${g.kind}`}
+              className="bb-summary__group"
+              data-group={g.kind}
             >
-              <span className="bb-summary__name">
-                {cartLineName(line)}
-                {count != null && parts.length === 0 ? ` × ${count}` : ""}
-              </span>
-              <span className="bb-summary__amount">
-                {amount != null && q ? (
-                  <LineAmount
-                    line={
-                      parts.some((p) => isQuotedLine(p))
-                        ? { quoteStatus: "pending" }
-                        : q
-                    }
-                    cents={amount}
-                    currency={currency}
-                  />
-                ) : (
-                  "—"
-                )}
-                {parts.map((part, j) => (
-                  <span key={j} className="bb-cart__part bb-hint">
-                    <span>
-                      {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
-                    </span>
-                    <LineAmount line={part} currency={currency} />
-                  </span>
-                ))}
-              </span>
-              {flagged && (
-                <span className="bb-error" role="alert">
-                  {placed!.message}
-                </span>
-              )}
+              {g.label}
             </li>
-          );
-        })}
-        {quoted.extraLines.map((extra, i) => (
-          <li
-            key={`extra-${i}`}
-            className="bb-summary__line"
-            data-kind={extra.kind}
-          >
-            <span className="bb-summary__name">{extra.name}</span>
-            <span className="bb-summary__amount">
-              <LineAmount line={extra} currency={currency} />
-            </span>
-          </li>
-        ))}
+          ) : null,
+          ...g.indexes.map((i) => renderLine(lines[i]!, i)),
+          ...g.extraLines.map((x) =>
+            renderExtra(x, quoted.extraLines.indexOf(x))
+          ),
+        ])}
       </ul>
       {cartHref && (
         <Link href={cartHref} className="bb-link">
@@ -652,10 +729,17 @@ function TotalsFigures({
   currency: CurrencyCode | undefined;
 }) {
   const cur = quote.currency ?? currency;
+  const unpriced = nothingPriced(quote);
   return (
     <>
       <dl className="bb-totals">
-        <Row label="Subtotal" cents={quote.subtotalCents} currency={cur} />
+        {!unpriced && (
+          <Row
+            label={quote.quoteRequest ? "Estimated subtotal" : "Subtotal"}
+            cents={quote.subtotalCents}
+            currency={cur}
+          />
+        )}
         {quote.shipping && (
           <div className="bb-totals__row">
             <dt>{quote.shipping.name || "Delivery"}</dt>
@@ -668,29 +752,50 @@ function TotalsFigures({
             </dd>
           </div>
         )}
-        <div className="bb-totals__row">
-          <dt>Tax</dt>
-          <dd>
-            {quote.complete && quote.taxCents != null ? (
-              <Money cents={quote.taxCents} currency={cur} />
-            ) : (
-              "Added at payment"
+        {quote.quoteRequest ? (
+          // Asked for, not ordered: no tax is worked out (it is on the
+          // order's invoices), nothing is due and nothing is paid here.
+          <>
+            <div className="bb-totals__row bb-totals__row--note">
+              <dt>Tax</dt>
+              <dd>{QUOTE_REQUEST_TAX_TEXT}</dd>
+            </div>
+            {!unpriced && (
+              <Row
+                label="Estimated total before tax"
+                cents={quote.totalCents}
+                currency={cur}
+                strong
+              />
             )}
-          </dd>
-        </div>
-        <Row
-          label={quote.complete ? "Total" : "Total before tax"}
-          cents={quote.totalCents}
-          currency={cur}
-          strong
-        />
-        <Row
-          label="Due today"
-          cents={quote.dueNowCents}
-          currency={cur}
-          strong
-        />
-        {(quote.balanceCents ?? 0) > 0 && (
+          </>
+        ) : (
+          <>
+            <div className="bb-totals__row">
+              <dt>Tax</dt>
+              <dd>
+                {quote.complete && quote.taxCents != null ? (
+                  <Money cents={quote.taxCents} currency={cur} />
+                ) : (
+                  "Added at payment"
+                )}
+              </dd>
+            </div>
+            <Row
+              label={quote.complete ? "Total" : "Total before tax"}
+              cents={quote.totalCents}
+              currency={cur}
+              strong
+            />
+            <Row
+              label="Due today"
+              cents={quote.dueNowCents}
+              currency={cur}
+              strong
+            />
+          </>
+        )}
+        {!quote.quoteRequest && (quote.balanceCents ?? 0) > 0 && (
           <Row
             label="Invoiced later"
             cents={quote.balanceCents}
@@ -701,8 +806,8 @@ function TotalsFigures({
       {quote.taxNote && (
         <p className="bb-hint bb-totals__note">{quote.taxNote}</p>
       )}
-      {hasQuotedLines(quote.lines ?? []) && (
-        <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+      {quoteTotalsNote(quote) && (
+        <p className="bb-hint bb-totals__note">{quoteTotalsNote(quote)}</p>
       )}
     </>
   );

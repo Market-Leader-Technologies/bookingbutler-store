@@ -1,15 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addressIncomplete,
   cartLineKey,
+  createCheckout,
   cartLineName,
-  checkoutRequest,
+  checkoutMode,
   classifyError,
   EMAIL_SHAPE,
   EMPTY_ADDRESS,
   isDelivered,
+  isQuoteRequested,
   lineNeedsChoice,
   lineNeedsSize,
   redirectToCheckout,
@@ -17,9 +19,12 @@ import {
   type Address,
   type CheckoutContact,
   type CheckoutField,
+  type CheckoutMode,
+  type CheckoutResult,
   type CheckoutShipping,
   type FieldErrors,
   type Order,
+  type QuoteRequested,
   type ShippingOption,
   type StoreFailure,
 } from "@bookingbutler/store";
@@ -41,6 +46,13 @@ export interface UseCheckoutOptions {
    * or a custom transition). Redirect yourself with `redirectToCheckout`.
    */
   onCheckout?: (checkoutUrl: string, order: Order) => void;
+  /**
+   * Called when the checkout asked the shop for a quote instead of making
+   * an order (a 202): nothing is charged and there is no pay page. The cart
+   * is cleared already; `quoteRequested` holds the request too, for a
+   * confirmation (`<QuoteRequestConfirmation>`).
+   */
+  onQuoteRequested?: (request: QuoteRequested) => void;
   initialContact?: Partial<CheckoutContact>;
 }
 
@@ -69,6 +81,25 @@ export interface UseCheckoutResult {
   goods: CartQuoteResult;
   /** The checkout step's quote: shipping, tax, total, due today. */
   taxed: CartQuoteResult;
+  /**
+   * The server says a checkout of this cart asks the shop for a quote and
+   * orders nothing (`quote.quoteRequest`): say "Request a quote", show no
+   * payment step and no "due today". False until a quote has answered.
+   */
+  quoteRequest: boolean;
+  /**
+   * What submitting will do, from the current quote (`checkoutMode`):
+   * `standard` or `mixed` (an order to pay; `mixed` holds lines for a
+   * quote) or `quoteRequest`.
+   */
+  mode: CheckoutMode;
+  /**
+   * The quote request the last submit made (a 202), until the form is used
+   * again: show a confirmation in place of the form. The cart is empty.
+   */
+  quoteRequested: QuoteRequested | null;
+  /** Leave the confirmation for the form (lines kept from during the request). */
+  dismissQuoteRequested(): void;
   sizesMissing: boolean;
   /** A line's price asks something not chosen yet ("Ink colours"). */
   choicesMissing: boolean;
@@ -86,13 +117,19 @@ export interface UseCheckoutResult {
   /** Answers that need fixing, by cart line key. */
   lineErrors: Record<string, FieldErrors>;
   submitting: boolean;
+  /**
+   * The cart as it is now has a quote, so `quoteRequest` is the server's
+   * word. Until then nothing is sent: `canSubmit` is false.
+   */
+  outcomeKnown: boolean;
   canSubmit: boolean;
   /**
    * Validates, makes the order and goes to the pay page. The cart stays as
    * it is: the server empties the stored cart once the order is placed, and
-   * the cart reads that back when the shopper returns.
+   * the cart reads that back when the shopper returns. A quote request
+   * (202) goes nowhere: the cart is cleared and `quoteRequested` set.
    */
-  submit(): Promise<Order | undefined>;
+  submit(): Promise<CheckoutResult | undefined>;
 }
 
 /**
@@ -110,6 +147,7 @@ export interface UseCheckoutResult {
  */
 export function useCheckout({
   onCheckout,
+  onQuoteRequested,
   initialContact,
 }: UseCheckoutOptions = {}): UseCheckoutResult {
   const { client } = useStoreContext();
@@ -126,12 +164,16 @@ export function useCheckout({
   const [methodId, setMethodId] = useState<string | undefined>();
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [quoteRequested, setQuoteRequested] = useState<QuoteRequested | null>(
+    null
+  );
+  /** The cart's lines as the confirmation found them: any change ends it. */
+  const linesAtRequest = useRef<unknown>(null);
   const refs = useRef<Partial<Record<CheckoutField, HTMLElement>>>({});
-  /**
-   * The last order made in this visit without a stored cart, and the request
-   * it was made from.
-   */
-  const lastOrder = useRef<{ key: string; order: Order } | null>(null);
+  const checkout = useMemo(
+    () => createCheckout({ client, cart: cart.store }),
+    [client, cart.store]
+  );
   const { lines } = cart;
   const failure = feedback.failure;
   const setFailure = useCallback(
@@ -189,11 +231,28 @@ export function useCheckout({
       !answersMissing &&
       lines.length > 0,
   });
+  // The server's word, from the newest quote that has one: never guessed
+  // from the lines (a listing can sell its items now and quote the add-on).
+  // Only a quote for the cart as it is now: a held (rate-limited) answer may
+  // be for an older cart that was a request when this one is not.
+  const mode = checkoutMode(taxed.quote ?? goods.quote);
+  const quoteRequest = mode === "quoteRequest";
+  // Until the cart as it is now has a quote, nobody knows whether checkout
+  // takes a payment or asks for a quote: nothing is sent, and the button
+  // promises neither.
+  const outcomeKnown = (taxed.quote ?? goods.quote) != null;
   const sizesMissing = lines.some(lineNeedsSize);
   const choicesMissing = lines.some(lineNeedsChoice);
   useRequiredAddonRepair(goods.failure ?? failure);
   const nameMissing = contact.name.trim() === "";
   const emailInvalid = !EMAIL_SHAPE.test(contact.email.trim());
+
+  // The confirmation lasts until the cart changes (the shopper adds
+  // something to buy next), so the form is never hidden for good.
+  useEffect(() => {
+    if (quoteRequested && lines !== linesAtRequest.current)
+      setQuoteRequested(null);
+  }, [lines, quoteRequested]);
 
   const refetchShipping = shipping.refetch;
   useEffect(() => {
@@ -276,8 +335,9 @@ export function useCheckout({
     (f) => f?.kind === "notTaking" || f?.kind === "nothingToPay"
   );
 
-  const submit = async (): Promise<Order | undefined> => {
+  const submit = async (): Promise<CheckoutResult | undefined> => {
     setTouched(true);
+    setQuoteRequested(null);
     if (submitting) return undefined;
     const lineErrors: Record<string, FieldErrors> = {};
     for (const line of lines) {
@@ -299,6 +359,7 @@ export function useCheckout({
     const shippingMissing = configured && !chosen;
     const addressMissing = configured && delivered && incomplete;
     if (
+      !outcomeKnown ||
       answersBad ||
       sizesMissing ||
       choicesMissing ||
@@ -317,48 +378,17 @@ export function useCheckout({
     }
     setSubmitting(true);
     setFailure(null);
-    const go = (url: string, order: Order) => {
-      if (onCheckout) onCheckout(url, order);
-      else redirectToCheckout(url);
-    };
+    let result: CheckoutResult;
     try {
-      // The stored cart has its token (and the latest lines) before the
-      // order is tied to it.
-      await cart.store.flush().catch(() => {});
-      const cartToken = cart.store.token();
-      const body = checkoutRequest(
-        cart.store.getSnapshot(),
-        contact,
-        deliveryChoice,
-        { cartToken }
-      );
-      const key = JSON.stringify(body);
-      const last = lastOrder.current;
-      if (!cartToken && last?.key === key && last.order.checkoutUrl) {
-        // No token for the server to close the first checkout by: pay that
-        // one. With a token its page may be dead (replaced in another tab).
-        go(last.order.checkoutUrl, last.order);
-        return last.order;
-      }
-      const order = await client.checkout(body);
-      const url = order.checkoutUrl;
-      if (!url) {
-        setFailure({
-          kind: "other",
-          message: "The order was made but its payment page wasn't. Try again.",
-        });
-        return order;
-      }
-      lastOrder.current = cartToken ? null : { key, order };
-      go(url, order);
-      return order;
+      // Saves the stored cart first, ties the order to it, reuses an
+      // unchanged tokenless order, and settles the cart with the answer.
+      result = await checkout.submit(contact, deliveryChoice);
     } catch (err) {
       const refused = classifyError(err, {
         lineNames: lines.map(cartLineName),
       });
       setFailure(refused);
-      // Already ordered from this cart (paid in another tab): it is finished.
-      if (refused.kind === "cartOrdered") cart.store.discard();
+      // CART_ORDERED: the controller has forgotten the cart already.
       // ADDRESS_REQUIRED keeps the delivery choice: only the address is missing.
       if (refused.kind === "invalid" && refused.refetchShipping) {
         setMethodId(undefined);
@@ -368,6 +398,29 @@ export function useCheckout({
     } finally {
       setSubmitting(false);
     }
+    // The shop's own callbacks run after the checkout's answer is settled,
+    // so one that throws is the shop's error, never a refused checkout.
+    if (isQuoteRequested(result)) {
+      // Asked for, not ordered: no pay page. The cart was finished; what
+      // the shopper added meanwhile is the next cart.
+      linesAtRequest.current = cart.store.getSnapshot().lines;
+      setTouched(false);
+      setQuoteRequested(result);
+      onQuoteRequested?.(result);
+      return result;
+    }
+    const order = result;
+    const url = order.checkoutUrl;
+    if (!url) {
+      setFailure({
+        kind: "other",
+        message: "The order was made but its payment page wasn't. Try again.",
+      });
+      return order;
+    }
+    if (onCheckout) onCheckout(url, order);
+    else redirectToCheckout(url);
+    return order;
   };
 
   return {
@@ -385,6 +438,10 @@ export function useCheckout({
     deliveryChoice,
     goods,
     taxed,
+    quoteRequest,
+    mode,
+    quoteRequested,
+    dismissQuoteRequested: () => setQuoteRequested(null),
     sizesMissing,
     choicesMissing,
     answersMissing,
@@ -397,8 +454,10 @@ export function useCheckout({
     closed,
     lineErrors: feedback.lineErrors,
     submitting,
+    outcomeKnown,
     canSubmit:
       !submitting &&
+      outcomeKnown &&
       lines.length > 0 &&
       !refusedOutright &&
       closed == null &&

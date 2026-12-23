@@ -240,9 +240,10 @@ No framework, no build step: the core is one ES module with no imports.
     createQuoter,
     formatMoney,
     cardPriceText,
-    checkoutRequest,
+    createCheckout,
+    isQuoteRequested,
     redirectToCheckout,
-  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.4.0/dist/index.js";
+  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.5.0/dist/index.js";
 
   const client = createStoreClient({ storeId: "…", baseUrl: "https://…" });
   const cart = createCart({ storeId: client.storeId, client });
@@ -263,20 +264,18 @@ No framework, no build step: the core is one ES module with no imports.
   });
   quoter.update(cart.getSnapshot());
 
-  // Checkout: ids and quantities only, then the hosted pay page. The cart
-  // is not cleared: the server empties the stored cart once it is paid.
-  await cart.flush();
-  const order = await client.checkout(
-    checkoutRequest(
-      cart.getSnapshot(),
-      { name, email },
-      { methodId },
-      {
-        cartToken: cart.token(),
-      }
-    )
-  );
-  redirectToCheckout(order.checkoutUrl);
+  // Checkout: saves the stored cart, sends ids and quantities only, and
+  // settles the cart with the answer (see createCheckout).
+  // Submit only once a quote for the cart as it is now has answered: it alone
+  // says whether this pays or asks for a quote (quoter.view().quote).
+  const checkout = createCheckout({ client, cart });
+  const result = await checkout.submit({ name, email }, { methodId });
+  if (isQuoteRequested(result)) {
+    // Asked for, not ordered (see "Mixed carts and quote requests"): no pay
+    // page. The cart is finished; anything added meanwhile is the next one.
+    showConfirmation(result.customerEmail, result.shopUrl);
+  } else if (result.checkoutUrl) redirectToCheckout(result.checkoutUrl);
+  else showError("The order was made but its payment page wasn't. Try again.");
 </script>
 ```
 
@@ -301,7 +300,8 @@ Each takes a `className`.
 | `<ListingDetail>`                                                                                                                  | images, price or rate + tier table, options (swatches for colours), what the price asks, add-ons with their own forms, size, the line's form (file uploads included), the server's price, quantity, Add to cart |
 | `<AddToCartButton>`                                                                                                                | with a `selection` (from `useListingSelection`) or a ready `line`                                                                                                                                               |
 | `<Cart>`                                                                                                                           | lines with quantity, size and details; server-priced amounts, subtotal, due today / invoiced later                                                                                                              |
-| `<Checkout>`                                                                                                                       | delivery options + address, contact, the taxed totals, "Continue to payment" → pay page                                                                                                                         |
+| `<Checkout>`                                                                                                                       | delivery options + address, contact, the taxed totals, "Continue to payment" → pay page; "Request a quote" → confirmation for a quote request                                                                   |
+| `<QuoteRequestConfirmation request>`                                                                                               | "Quote requested" after a checkout answered 202: the email the shopper gave and a link back to `shopUrl`                                                                                                        |
 | `<ReceiptLink token order?>`                                                                                                       | "Download receipt" for a placed order; disabled while it downloads, refusals said under it                                                                                                                      |
 | `<SizeInput>`, `<LineFieldsForm>`, `<RateChoicePicker>`, `<Swatch>`, `<RateTable>`, `<Money>`, `<LineAmount>`, `<QuantityStepper>` | the pieces, for your own layouts                                                                                                                                                                                |
 
@@ -401,20 +401,127 @@ Some prices are set by the shop once it has seen the work (custom artwork, a
 print it has to look at first). Such a price has `quoted: true` and
 `unitAmountCents: 0`, and the 0 never means free: `priceText(price)` says
 "Quoted after review". A line at it comes back from the quote and the order
-with `quoteStatus: "pending"`, `amountCents: 0` and nothing due today. It is
-always invoiced later, once the shop has priced it (`quoteStatus: "set"`).
+with `quoteStatus: "pending"`, `amountCents: 0` and nothing due today, and
+waits until the shop's quote prices it (`quoteStatus: "set"`).
 
-- `isQuotedLine(line)`: the line is still waiting for its price. Show
+A line with a price can wait too: one bought from a listing that waits as a
+whole for the quote of another of its lines (the shirts whose print is
+quoted). It is `pending` with `amountCents: 0` and carries
+`listedAmountCents`, what the catalog showed. That figure is what the shopper
+saw, not money owed.
+
+- `isQuotedLine(line)`: the line is waiting for the quote. Show
   `lineAmountText(line)` (or `<LineAmount line={line} />`) in place of its
-  amount, never `formatMoney(line.amountCents)`.
-- `hasQuotedLines(quote.lines)`: show `QUOTED_TOTALS_NOTE` under the totals,
-  since the waiting lines are in none of them.
+  amount, never `formatMoney(line.amountCents)`: "$120.00, once the quote is
+  accepted" when it has `listedAmountCents`, else "Quoted after review".
+- Under the totals, show `quoteTotalsNote(quote)`: on an order with lines
+  waiting it is `QUOTED_TOTALS_NOTE` ("The shop will send a quote for the
+  rest. Nothing of it is charged until you accept."), since those lines are
+  in none of the totals; on a quote request it is the request's terms.
+  Don't pick it from `hasQuotedLines`, which is true on both.
 - An add-on can be paid for differently from the items it goes on (a shirt
   paid at checkout, its print invoiced later): `addon.paymentTiming` and
   `addon.deposit`. `addonTermsText(addon)` says how. The cart line carries
   them, and the quote's line says what each part is due.
 
 `<Cart>`, `<Checkout>` and the listing's add-on picker do all of this already.
+
+An order line can also be `declined`: the customer accepted the shop's quote
+without it. Its `amountCents` is 0 and was never charged. `isDeclinedLine`
+tells, and `lineAmountText` / `<LineAmount>` say "Declined" (struck through
+with the stylesheet), never "$0.00". It is only ever on an order, never on a
+cart quote.
+
+## Mixed carts and quote requests
+
+A listing in the cart **waits for a quote** when the cart takes one of its
+options at a quoted price, or a quoted add-on of it (unless the listing is
+set, staff-side, to sell its items now and quote only the add-on). What
+checkout does depends on the whole cart, and `checkoutMode(quote)` says
+which:
+
+| The cart                                 | `checkoutMode(quote)` | Checkout                                                                                                             |
+| ---------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Nothing waits                            | `standard`            | 201, an order to pay, as always                                                                                      |
+| Some listings wait, something is payable | `mixed`               | 201, one order: what has a price is paid now (with the whole shipping charge); the waiting lines are held, `pending` |
+| Every listing waits                      | `quoteRequest`        | 202, a quote request: a draft estimate, no order, no card, nothing charged                                           |
+
+The mode comes from the quote (`quoteRequest` and the lines' `quoteStatus`),
+never from the cart. Use the quote for the cart as it is now, not a held
+(rate-limited) one, which may be for an older cart. The wording follows from
+it: `checkoutLabel(mode)` for the button, `quoteTotalsNote(quote)` under the
+totals, and `paysInParts(quote)` for whether to split "Due today" from
+"Invoiced later".
+
+### A mixed cart: pay now, wait for the rest
+
+The quote's totals (`subtotalCents`, `taxCents`, `shipping`, `totalCents`,
+`dueNowCents`) cover only the lines paid now. Draw the cart in two groups:
+
+- `cartLineGroups(view, cart.lines)`: the groups to draw, in order:
+  `{ kind, label?, indexes, extraLines }`, one `all` group when the cart isn't
+  split, else `payNow` and `waiting` with their headings. While a changed
+  cart is priced again, a line stays where the last answer put it. Draw every
+  group in **one** list with stable keys and the headings as rows of their
+  own, so no row changes parent: a row that moves remounts, which loses the
+  focus and any upload in progress.
+- `holdsLines(quote)`: the cart is ordered with some lines waiting.
+- `payNowLines(lines)` / `waitingLines(lines)`: the same split for any quote
+  or order lines, such as an order page's `lineItems`. On an order, lines the
+  accepted quote has since priced (`set`) or left out (`declined`) are in
+  neither.
+
+The checkout is the usual one: pay `dueNowCents` on the pay page. Once the
+customer accepts the shop's estimate, the held lines become `set` with their
+amounts (or `declined`). `<Cart>` and `<Checkout>` draw both groups, with
+`QUOTED_TOTALS_NOTE` under the totals.
+
+### Every listing waits: a quote request
+
+The checkout writes a draft estimate for the shop to price. It makes no
+order, charges nothing and asks for no card, and the store needs no payment
+processor. The shop sends the estimate, and the customer's acceptance makes
+the order.
+
+- The quote says which it will be: `quote.quoteRequest`. It is the only
+  signal and it is authoritative, so don't predict it from the cart. When it
+  is true, `dueNowCents` is 0, every line is `invoice_later`, and a taxed
+  quote comes back `complete` with `taxCents: 0`. Label the button
+  `QUOTE_REQUEST_LABEL` ("Request a quote"). Show no payment step and no "due
+  today", say `QUOTE_REQUEST_TAX_TEXT` where the tax row would be, and
+  `QUOTE_REQUEST_TERMS` under the totals. Keep sending the delivery choice:
+  it is kept on the request.
+- `client.checkout` returns `Order | QuoteRequested`. A quote request is a
+  202 with `{ outcome: "quote_requested", customerEmail, shopUrl? }`, with no
+  token and no `checkoutUrl`. Narrow with `isQuoteRequested(result)` before
+  redirecting. Sent again, the same checkout is a 409 `CART_ORDERED`.
+- `createCheckout({ client, cart }).submit(contact, shipping?)` does the
+  submission for you, as `useCheckout` does. It saves the stored cart first
+  and ties the order to it. Without a stored cart, it returns the same order
+  for an unchanged cart. A quote request finishes the cart, and what the
+  shopper added while it was out (`linesAddedSince`, units added to an
+  identical item included) starts the next cart. Units added to a line that
+  was sent ask for its files again (`expiredUploads`): the request used them.
+  The cart's saves wait while the request is out (`cart.hold()`), so none
+  reaches the finished cart. On 409 `CART_ORDERED` it forgets the cart and
+  throws.
+- Then show a confirmation: `QUOTE_REQUESTED_TITLE`, `QUOTE_REQUESTED_TEXT`,
+  and `customerEmail` as the address the shopper gave. Don't promise when or
+  how the quote arrives. There is no page, token or status for a request.
+
+Send nothing until a quote for the cart as it is now has answered: before
+that, nobody knows which of the two the checkout is. `useCheckout()` says so
+with `outcomeKnown` (and `canSubmit` is false until then); `<Checkout>`'s
+button reads `pendingLabel` ("Check out") and is disabled meanwhile.
+
+`useCheckout()` has `quoteRequest`, `quoteRequested` (the 202 body) and an
+`onQuoteRequested(request)` option. A 202 never redirects and never calls
+`onCheckout`. `<Checkout>` swaps itself for `<QuoteRequestConfirmation>`, and
+`<Cart>` drops the due-today split and shows the terms.
+
+**Breaking in 0.5:** `client.checkout` and `useCheckout().submit` return the
+union, so code that read `order.checkoutUrl` directly needs the
+`isQuoteRequested` check first.
 
 ## Pricing matrices and add-ons
 
@@ -784,11 +891,19 @@ STORE_ERROR_CODES  // all of them; type StoreErrorCode
 formatMoney  priceText  formatRate  formatTier  formatSize  formatLinePricing
 rateHasAmounts  minQuantityText  minItemMeasureText  setupFeeText
 cardPriceText  paymentTermsText  quotedTermsText  shippingChargeText
-addonTermsText  isQuotedLine  hasQuotedLines  lineAmountText
-QUOTED_PRICE_TEXT  QUOTED_TOTALS_NOTE
+addonTermsText  isQuotedLine  hasQuotedLines  isDeclinedLine  lineAmountText
+payNowLines  waitingLines  holdsLines(quote)  cartLineGroups(view, lines)
+lineAmountOf(line, { parts?, cents? })  // priced | listed | pending | declined | unavailable
+checkoutMode(quote)  checkoutLabel(mode)  quoteTotalsNote(quote)  paysInParts(quote)
+createCheckout({ client, cart }).submit(contact, shipping?)  linesAddedSince(sent, current)
+safeHttpUrl(url)  PAY_NOW_LABEL  WAITING_LABEL
+QUOTED_PRICE_TEXT  QUOTED_TOTALS_NOTE  DECLINED_LINE_TEXT  LISTED_AMOUNT_SUFFIX
+isQuoteRequested(result)  QUOTE_REQUEST_LABEL  QUOTE_REQUEST_TERMS  QUOTE_REQUEST_TAX_TEXT
+QUOTE_REQUESTED_TITLE  QUOTE_REQUESTED_TEXT
 SizeDraft helpers: emptySizeDraft  sizeFromDraft  checkSizeDraft  sizeDraftFrom
 redirectToCheckout(url)
-// and every API type: Store, Listing, Price, Quote, QuoteLine, Order, OrderLine
+// and every API type: Store, Listing, Price, Quote, QuoteLine, Order, OrderLine,
+// QuoteRequested, CheckoutResult (Order | QuoteRequested), CheckoutOutcome
 // (a shopper's line: no cost fields), ListingAddon, ListingOptionDetail, StoredCart,
 // StoredCartLine, ValidationErrorBody, RateLimitedBody, ReceiptConflictBody,
 // ConflictErrorBody, StoreErrorBody, LineKind, PriceKind, …

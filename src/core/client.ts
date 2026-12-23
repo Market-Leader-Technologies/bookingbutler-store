@@ -2,12 +2,14 @@ import { isAbortError, StoreApiError } from "./errors";
 import { receiptFileName } from "./receipt";
 import type {
   CheckoutRequest,
+  CheckoutResult,
   ListListingsParams,
   Listing,
   ListingPage,
   Order,
   Quote,
   QuoteRequest,
+  QuoteRequested,
   ShippingOptions,
   ShippingOptionsRequest,
   Store,
@@ -63,9 +65,16 @@ export interface StoreClient {
   quote(body: QuoteRequest, options?: RequestOptions): Promise<Quote>;
   /**
    * `POST /public/stores/{storeId}/checkout`: makes the order and returns it,
-   * with `checkoutUrl`, the hosted pay page to send the shopper to.
+   * with `checkoutUrl`, the hosted pay page to send the shopper to (201). A
+   * cart the shop has to price first (the quote said `quoteRequest`) is
+   * asked for instead: no order, nothing charged, and a `QuoteRequested`
+   * comes back (202). Narrow with `isQuoteRequested` before reading
+   * `checkoutUrl`.
    */
-  checkout(body: CheckoutRequest, options?: RequestOptions): Promise<Order>;
+  checkout(
+    body: CheckoutRequest,
+    options?: RequestOptions
+  ): Promise<CheckoutResult>;
   /**
    * `POST /public/stores/{storeId}/carts`: starts a stored cart (with the
    * lines given, if any) and returns it with its `token`. Stores lines,
@@ -231,7 +240,21 @@ export function createStoreClient(options: StoreClientOptions): StoreClient {
     getShippingOptions: (body, o) =>
       request<ShippingOptions>("POST", `${store}/shipping-options`, body, o),
     quote: (body, o) => request<Quote>("POST", `${store}/quote`, body, o),
-    checkout: (body, o) => request<Order>("POST", `${store}/checkout`, body, o),
+    async checkout(body, o = {}) {
+      const res = await send(
+        "POST",
+        `${store}/checkout`,
+        body,
+        o,
+        "application/json"
+      );
+      const result = (await readBody(res)) as CheckoutResult | undefined;
+      // The body's outcome says which it is; a 202 is a request even if a
+      // proxy dropped the field.
+      if (res.status === 202 && !isQuoteRequested(result))
+        return { ...(result ?? {}), outcome: "quote_requested" };
+      return result as CheckoutResult;
+    },
     createCart: (body, o) =>
       request<StoredCart>("POST", `${store}/carts`, body ?? {}, o),
     getCart: (token, o) =>
@@ -271,6 +294,20 @@ export function createStoreClient(options: StoreClientOptions): StoreClient {
       };
     },
   };
+}
+
+/**
+ * The checkout asked the shop for a quote rather than making an order
+ * (`outcome: "quote_requested"`): there is no `checkoutUrl` to go to. Show
+ * a confirmation (`customerEmail`, a link to `shopUrl`) and start a new
+ * cart; the stored one is finished.
+ */
+export function isQuoteRequested(
+  result: CheckoutResult | null | undefined
+): result is QuoteRequested {
+  return (
+    result != null && (result as QuoteRequested).outcome === "quote_requested"
+  );
 }
 
 /** The body as JSON, or as text when it isn't JSON; undefined when empty. */

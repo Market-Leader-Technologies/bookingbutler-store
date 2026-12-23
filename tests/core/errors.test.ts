@@ -49,6 +49,19 @@ describe("parseErrorKey", () => {
 });
 
 describe("classifyError", () => {
+  it("never shows a shopper a server error's own text", () => {
+    // As the live backend answered a checkout with a missing column.
+    const f = classifyError(
+      err(500, {
+        error:
+          'create order: ERROR: column "listed_amount_cents" of relation "order_line_items" does not exist (SQLSTATE 42703)',
+      })
+    );
+    expect(f.kind).toBe("other");
+    expect(f.message).not.toMatch(/SQLSTATE|column|create order/);
+    expect(f.message).toMatch(/Nothing was charged/);
+  });
+
   it("429, 503, 404 and no answer", () => {
     expect(classifyError(err(429)).kind).toBe("rateLimited");
     expect(classifyError(err(503)).kind).toBe("tax");
