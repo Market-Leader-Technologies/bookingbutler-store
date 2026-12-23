@@ -70,6 +70,11 @@ export interface CheckoutProps {
    * ordered (`quoteRequest`). Default "Request a quote".
    */
   requestLabel?: ReactNode;
+  /**
+   * The button's text until the cart's quote answers, while nobody knows
+   * yet which of the two it is (the button is disabled). Default "Check out".
+   */
+  pendingLabel?: ReactNode;
   /** Draw the order summary (lines and their amounts). Default true. */
   showSummary?: boolean;
 }
@@ -91,6 +96,7 @@ export function Checkout({
   className,
   submitLabel = "Continue to payment",
   requestLabel = QUOTE_REQUEST_LABEL,
+  pendingLabel = "Check out",
   showSummary = true,
 }: CheckoutProps) {
   const c = useCheckout({
@@ -254,9 +260,11 @@ export function Checkout({
           ? c.quoteRequest
             ? "Sending your request…"
             : "Going to payment…"
-          : c.quoteRequest
-            ? requestLabel
-            : submitLabel}
+          : !c.outcomeKnown
+            ? pendingLabel
+            : c.quoteRequest
+              ? requestLabel
+              : submitLabel}
       </button>
     </form>
   );

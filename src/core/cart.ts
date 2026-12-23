@@ -1093,6 +1093,26 @@ export function cartFromStored(local: Cart, stored: StoredCartLine[]): Cart {
   return sanitizeCart({ lines });
 }
 
+/** The line without its file answers, which a checkout has used. */
+function withoutSentUploads(line: CartLine): CartLine {
+  const { answers, form } = line;
+  if (!answers || !form) return line;
+  const kept: FieldDrafts = {};
+  const expired: string[] = [];
+  for (const [key, draft] of Object.entries(answers)) {
+    const field = form.find((f) => f.fieldKey === key);
+    if (field && isFileField(field)) expired.push(key);
+    else kept[key] = draft;
+  }
+  if (expired.length === 0) return line;
+  const { answers: _a, expiredUploads, ...rest } = line;
+  return {
+    ...rest,
+    ...(Object.keys(kept).length > 0 ? { answers: kept } : {}),
+    expiredUploads: [...new Set([...(expiredUploads ?? []), ...expired])],
+  };
+}
+
 /**
  * What the shopper added to `current` after `sent` went to checkout: lines
  * that weren't sent, and, for a line that was, the units added since (an
@@ -1101,6 +1121,10 @@ export function cartFromStored(local: Cart, stored: StoredCartLine[]): Cart {
  * charged for those items, and the ones it was added for were sent.
  * Use it when a checkout finished the cart (a quote request) to start the
  * next cart with what wasn't in it.
+ *
+ * The units added to a sent line keep its answers but not its files: the
+ * checkout used those uploads, and another order can't. They are named in
+ * `expiredUploads`, so the line asks for the file again.
  */
 export function linesAddedSince(sent: Cart, current: Cart): CartLine[] {
   const sentQuantity = new Map<string, number>();
@@ -1114,7 +1138,9 @@ export function linesAddedSince(sent: Cart, current: Cart): CartLine[] {
     const before = sentQuantity.get(cartLineKey(line));
     if (before == null) kept.push(line);
     else if (!isAddonLine(line) && line.quantity > before)
-      kept.push({ ...line, quantity: line.quantity - before });
+      kept.push(
+        withoutSentUploads({ ...line, quantity: line.quantity - before })
+      );
   }
   const itemListings = new Set(
     kept.filter((l) => !isAddonLine(l)).map((l) => l.listingId)

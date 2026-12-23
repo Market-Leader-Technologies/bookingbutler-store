@@ -308,3 +308,39 @@ describe("after a quote request (regressions)", () => {
     ).toBeTruthy();
   });
 });
+
+describe("<Checkout> before the cart's quote answers", () => {
+  it("promises neither payment nor a request, and sends nothing", async () => {
+    const cart = createCart({ storeId: STORE, storage: null });
+    cart.add(line({ quantity: 2 }));
+    const stub = stubFetch({
+      "POST /public/stores/{id}/shipping-options": () => ({
+        body: PICKUP_ONLY,
+      }),
+      // The quote is still out.
+      "POST /public/stores/{id}/quote": () => new Promise(() => {}),
+      "POST /public/stores/{id}/checkout": () => ({ status: 202, body: {} }),
+    });
+    render(
+      <StoreProvider
+        storeId={STORE}
+        baseUrl={BASE}
+        fetch={stub.fetch}
+        cart={cart}
+      >
+        <Checkout onCheckout={vi.fn()} />
+      </StoreProvider>
+    );
+    const button = await screen.findByRole("button", { name: "Check out" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Continue to payment" })
+    ).toBeNull();
+    type(/name/i, "Sam");
+    type(/email/i, "sam@example.com");
+    await act(async () => {
+      fireEvent.submit(button.closest("form")!);
+    });
+    expect(stub.calls.some((c) => c.path.endsWith("/checkout"))).toBe(false);
+  });
+});

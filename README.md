@@ -243,7 +243,7 @@ No framework, no build step: the core is one ES module with no imports.
     createCheckout,
     isQuoteRequested,
     redirectToCheckout,
-  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.4.0/dist/index.js";
+  } from "https://cdn.jsdelivr.net/npm/@bookingbutler/store@0.5.0/dist/index.js";
 
   const client = createStoreClient({ storeId: "…", baseUrl: "https://…" });
   const cart = createCart({ storeId: client.storeId, client });
@@ -266,13 +266,16 @@ No framework, no build step: the core is one ES module with no imports.
 
   // Checkout: saves the stored cart, sends ids and quantities only, and
   // settles the cart with the answer (see createCheckout).
+  // Submit only once a quote for the cart as it is now has answered: it alone
+  // says whether this pays or asks for a quote (quoter.view().quote).
   const checkout = createCheckout({ client, cart });
   const result = await checkout.submit({ name, email }, { methodId });
   if (isQuoteRequested(result)) {
     // Asked for, not ordered (see "Mixed carts and quote requests"): no pay
     // page. The cart is finished; anything added meanwhile is the next one.
     showConfirmation(result.customerEmail, result.shopUrl);
-  } else redirectToCheckout(result.checkoutUrl);
+  } else if (result.checkoutUrl) redirectToCheckout(result.checkoutUrl);
+  else showError("The order was made but its payment page wasn't. Try again.");
 </script>
 ```
 
@@ -411,9 +414,11 @@ saw, not money owed.
   `lineAmountText(line)` (or `<LineAmount line={line} />`) in place of its
   amount, never `formatMoney(line.amountCents)`: "$120.00, once the quote is
   accepted" when it has `listedAmountCents`, else "Quoted after review".
-- `hasQuotedLines(quote.lines)`: show `QUOTED_TOTALS_NOTE` ("The shop will
-  send a quote for the rest. Nothing of it is charged until you accept.")
-  under the totals, since the waiting lines are in none of them.
+- Under the totals, show `quoteTotalsNote(quote)`: on an order with lines
+  waiting it is `QUOTED_TOTALS_NOTE` ("The shop will send a quote for the
+  rest. Nothing of it is charged until you accept."), since those lines are
+  in none of the totals; on a quote request it is the request's terms.
+  Don't pick it from `hasQuotedLines`, which is true on both.
 - An add-on can be paid for differently from the items it goes on (a shirt
   paid at checkout, its print invoiced later): `addon.paymentTiming` and
   `addon.deposit`. `addonTermsText(addon)` says how. The cart line carries
@@ -495,11 +500,19 @@ the order.
   and ties the order to it. Without a stored cart, it returns the same order
   for an unchanged cart. A quote request finishes the cart, and what the
   shopper added while it was out (`linesAddedSince`, units added to an
-  identical item included) starts the next cart. On 409 `CART_ORDERED` it
-  forgets the cart and throws.
+  identical item included) starts the next cart. Units added to a line that
+  was sent ask for its files again (`expiredUploads`): the request used them.
+  The cart's saves wait while the request is out (`cart.hold()`), so none
+  reaches the finished cart. On 409 `CART_ORDERED` it forgets the cart and
+  throws.
 - Then show a confirmation: `QUOTE_REQUESTED_TITLE`, `QUOTE_REQUESTED_TEXT`,
   and `customerEmail` as the address the shopper gave. Don't promise when or
   how the quote arrives. There is no page, token or status for a request.
+
+Send nothing until a quote for the cart as it is now has answered: before
+that, nobody knows which of the two the checkout is. `useCheckout()` says so
+with `outcomeKnown` (and `canSubmit` is false until then); `<Checkout>`'s
+button reads `pendingLabel` ("Check out") and is disabled meanwhile.
 
 `useCheckout()` has `quoteRequest`, `quoteRequested` (the 202 body) and an
 `onQuoteRequested(request)` option. A 202 never redirects and never calls

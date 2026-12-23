@@ -841,6 +841,8 @@
           return;
         }
         if (!q) {
+          // Not known yet whether submitting pays or asks for a quote.
+          $("coBtn").textContent = "Check out";
           $("totals").innerHTML = "";
           $("totalNote").textContent =
             v.failure?.kind === "tax"
@@ -900,6 +902,10 @@
               ? "Enter the delivery address, then wait for the total."
               : "Choose how the order gets to you."
           );
+        // Only once a quote for the cart as it is now says which it is: a
+        // payment or a quote request. Never decided from the lines.
+        if (!(taxed.view().quote ?? goods.view().quote))
+          return show($("coErr"), "Wait for the total, then try again.");
         show($("coErr"), "");
         $("coBtn").disabled = true;
         try {
@@ -917,6 +923,11 @@
               ${shopUrl ? `<a href="${esc(shopUrl)}">Back to the shop</a>` : ""}`;
             return;
           }
+          if (!result.checkoutUrl)
+            return show(
+              $("coErr"),
+              "The order was made but its payment page wasn't. Try again."
+            );
           redirectToCheckout(result.checkoutUrl);
         } catch (err) {
           const f = classifyError(err, {

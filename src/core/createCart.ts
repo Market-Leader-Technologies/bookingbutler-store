@@ -103,6 +103,14 @@ export interface CartStore {
   discard(): void;
   /** Save now whatever is waiting, and wait for it (before checkout). */
   flush(): Promise<void>;
+  /**
+   * Hold saves until the returned release is called; checkout holds them
+   * while its request is out. A save sent then could reach a cart the
+   * checkout has just finished, be refused (409 `CART_ORDERED`) and forget
+   * what the shopper added meanwhile. Changes still apply and are stored;
+   * they are saved on release. Releasing twice does nothing.
+   */
+  hold(): () => void;
 }
 
 export const cartStorageKey = (storeId: string) =>
@@ -171,6 +179,9 @@ export function createCart(options: CreateCartOptions): CartStore {
   let loading: Promise<void> | null = null;
   /** After a 429, no save goes before this time (ms since epoch). */
   let holdUntil = 0;
+  /** Open `hold()`s; while any is, saves wait (`heldSave`). */
+  let holds = 0;
+  let heldSave = false;
 
   const storage = (): CartStorage | null =>
     options.storage === undefined ? defaultStorage() : options.storage;
@@ -258,6 +269,10 @@ export function createCart(options: CreateCartOptions): CartStore {
 
   const scheduleSave = (wait = saveDebounceMs) => {
     if (!synced()) return;
+    if (holds > 0) {
+      heldSave = true;
+      return;
+    }
     if (saveTimer !== undefined) clearTimeout(saveTimer);
     wait = Math.max(wait, holdUntil - Date.now());
     saveTimer = setTimeout(() => {
@@ -267,6 +282,10 @@ export function createCart(options: CreateCartOptions): CartStore {
   };
 
   const save = (): Promise<void> => {
+    if (holds > 0) {
+      heldSave = true;
+      return Promise.resolve();
+    }
     if (saving) {
       changedWhileSaving = true;
       return saving;
@@ -513,6 +532,19 @@ export function createCart(options: CreateCartOptions): CartStore {
         saveTimer = undefined;
         await save();
       }
+    },
+    hold() {
+      holds += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        holds -= 1;
+        if (holds === 0 && heldSave) {
+          heldSave = false;
+          scheduleSave(0);
+        }
+      };
     },
   };
 }

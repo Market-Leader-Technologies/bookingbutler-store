@@ -117,6 +117,11 @@ export interface UseCheckoutResult {
   /** Answers that need fixing, by cart line key. */
   lineErrors: Record<string, FieldErrors>;
   submitting: boolean;
+  /**
+   * The cart as it is now has a quote, so `quoteRequest` is the server's
+   * word. Until then nothing is sent: `canSubmit` is false.
+   */
+  outcomeKnown: boolean;
   canSubmit: boolean;
   /**
    * Validates, makes the order and goes to the pay page. The cart stays as
@@ -232,6 +237,10 @@ export function useCheckout({
   // be for an older cart that was a request when this one is not.
   const mode = checkoutMode(taxed.quote ?? goods.quote);
   const quoteRequest = mode === "quoteRequest";
+  // Until the cart as it is now has a quote, nobody knows whether checkout
+  // takes a payment or asks for a quote: nothing is sent, and the button
+  // promises neither.
+  const outcomeKnown = (taxed.quote ?? goods.quote) != null;
   const sizesMissing = lines.some(lineNeedsSize);
   const choicesMissing = lines.some(lineNeedsChoice);
   useRequiredAddonRepair(goods.failure ?? failure);
@@ -350,6 +359,7 @@ export function useCheckout({
     const shippingMissing = configured && !chosen;
     const addressMissing = configured && delivered && incomplete;
     if (
+      !outcomeKnown ||
       answersBad ||
       sizesMissing ||
       choicesMissing ||
@@ -368,34 +378,11 @@ export function useCheckout({
     }
     setSubmitting(true);
     setFailure(null);
-    const go = (url: string, order: Order) => {
-      if (onCheckout) onCheckout(url, order);
-      else redirectToCheckout(url);
-    };
+    let result: CheckoutResult;
     try {
       // Saves the stored cart first, ties the order to it, reuses an
       // unchanged tokenless order, and settles the cart with the answer.
-      const result = await checkout.submit(contact, deliveryChoice);
-      if (isQuoteRequested(result)) {
-        // Asked for, not ordered: no pay page. The cart was finished; what
-        // the shopper added meanwhile is the next cart.
-        linesAtRequest.current = cart.store.getSnapshot().lines;
-        setTouched(false);
-        setQuoteRequested(result);
-        onQuoteRequested?.(result);
-        return result;
-      }
-      const order = result;
-      const url = order.checkoutUrl;
-      if (!url) {
-        setFailure({
-          kind: "other",
-          message: "The order was made but its payment page wasn't. Try again.",
-        });
-        return order;
-      }
-      go(url, order);
-      return order;
+      result = await checkout.submit(contact, deliveryChoice);
     } catch (err) {
       const refused = classifyError(err, {
         lineNames: lines.map(cartLineName),
@@ -411,6 +398,29 @@ export function useCheckout({
     } finally {
       setSubmitting(false);
     }
+    // The shop's own callbacks run after the checkout's answer is settled,
+    // so one that throws is the shop's error, never a refused checkout.
+    if (isQuoteRequested(result)) {
+      // Asked for, not ordered: no pay page. The cart was finished; what
+      // the shopper added meanwhile is the next cart.
+      linesAtRequest.current = cart.store.getSnapshot().lines;
+      setTouched(false);
+      setQuoteRequested(result);
+      onQuoteRequested?.(result);
+      return result;
+    }
+    const order = result;
+    const url = order.checkoutUrl;
+    if (!url) {
+      setFailure({
+        kind: "other",
+        message: "The order was made but its payment page wasn't. Try again.",
+      });
+      return order;
+    }
+    if (onCheckout) onCheckout(url, order);
+    else redirectToCheckout(url);
+    return order;
   };
 
   return {
@@ -444,8 +454,10 @@ export function useCheckout({
     closed,
     lineErrors: feedback.lineErrors,
     submitting,
+    outcomeKnown,
     canSubmit:
       !submitting &&
+      outcomeKnown &&
       lines.length > 0 &&
       !refusedOutright &&
       closed == null &&

@@ -36,7 +36,9 @@ export interface CreateCheckoutOptions {
   cart: Pick<
     CartStore,
     "flush" | "token" | "getSnapshot" | "discard" | "addMany"
-  >;
+  > &
+    // Optional so a cart written before 0.5 still fits; `createCart`'s has it.
+    Partial<Pick<CartStore, "hold">>;
 }
 
 export interface CheckoutController {
@@ -82,27 +84,35 @@ export function createCheckout({
       const key = JSON.stringify(body);
       if (!cartToken && last?.key === key && last.order.checkoutUrl)
         return last.order;
-      let result: CheckoutResult;
+      // No save while the request is out: one could reach the cart the
+      // checkout finishes, be refused and forget what was added meanwhile.
+      const release = cart.hold?.();
       try {
-        result = await client.checkout(body, options);
-      } catch (err) {
-        if (
-          isStoreApiError(err) &&
-          err.status === HTTP.CONFLICT &&
-          err.code === CART_ORDERED
-        )
+        let result: CheckoutResult;
+        try {
+          result = await client.checkout(body, options);
+        } catch (err) {
+          if (
+            isStoreApiError(err) &&
+            err.status === HTTP.CONFLICT &&
+            err.code === CART_ORDERED
+          )
+            cart.discard();
+          throw err;
+        }
+        if (isQuoteRequested(result)) {
+          last = null;
+          const added = linesAddedSince(sent, cart.getSnapshot());
           cart.discard();
-        throw err;
-      }
-      if (isQuoteRequested(result)) {
-        last = null;
-        const added = linesAddedSince(sent, cart.getSnapshot());
-        cart.discard();
-        if (added.length) cart.addMany(added);
+          if (added.length) cart.addMany(added);
+          return result;
+        }
+        last = !cartToken && result.checkoutUrl ? { key, order: result } : null;
         return result;
+      } finally {
+        // Saves what changed meanwhile: on a quote request, the next cart.
+        release?.();
       }
-      last = !cartToken && result.checkoutUrl ? { key, order: result } : null;
-      return result;
     },
   };
 }
