@@ -2,19 +2,21 @@
 
 import { useId, type ReactNode } from "react";
 import {
+  cartLineGroups,
   cartLineName,
-  hasQuotedLines,
+  quoteTotalsNote,
+  type CartLineGroup,
   isQuotedLine,
   QUOTE_REQUEST_LABEL,
   QUOTE_REQUEST_TAX_TEXT,
-  QUOTE_REQUEST_TERMS,
-  QUOTED_TOTALS_NOTE,
   quotedPartLabel,
   shippingChargeText,
   type Address,
+  type CartLine,
   type CurrencyCode,
   type Order,
   type Quote,
+  type QuoteLine,
   type QuoteRequested,
   type ShippingOption,
 } from "@bookingbutler/store";
@@ -274,81 +276,94 @@ function OrderSummary({
   const { lines } = useCart();
   // The taxed quote's lines when it is current, else the cart quote's.
   const quoted: CartQuoteResult = c.taxed.quote ? c.taxed : c.goods;
+  const renderLine = (line: CartLine, i: number) => {
+    const q = quoted.lines[i];
+    const amount = quoted.amounts[i];
+    const placed =
+      c.failure &&
+      (c.failure.kind === "invalid" ||
+        c.failure.kind === "belowMinimum" ||
+        c.failure.kind === "priceUnavailable") &&
+      c.failure.lineIndex === i
+        ? c.failure
+        : null;
+    const flagged = placed != null;
+    // An add-on charged apart on some of the items: what each part is.
+    const parts = quoted.parts[i] ?? [];
+    // An add-on is charged for its listing's items, as the quote says.
+    const count =
+      line.kind === "addon" || q?.kind === "addon"
+        ? q?.quantity
+        : line.quantity;
+    return (
+      <li
+        key={i}
+        data-group={groupOf.get(i)}
+        className="bb-summary__line"
+        data-invalid={flagged ? "" : undefined}
+      >
+        <span className="bb-summary__name">
+          {cartLineName(line)}
+          {count != null && parts.length === 0 ? ` × ${count}` : ""}
+        </span>
+        <span className="bb-summary__amount">
+          {amount != null && q ? (
+            <LineAmount
+              line={q}
+              parts={parts}
+              cents={amount}
+              currency={currency}
+            />
+          ) : (
+            "—"
+          )}
+          {parts.map((part, j) => (
+            <span key={j} className="bb-cart__part bb-hint">
+              <span>
+                {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
+              </span>
+              <LineAmount line={part} currency={currency} />
+            </span>
+          ))}
+        </span>
+        {flagged && (
+          <span className="bb-error" role="alert">
+            {placed!.message}
+          </span>
+        )}
+      </li>
+    );
+  };
+  const renderExtra = (extra: QuoteLine, i: number) => (
+    <li key={`extra-${i}`} className="bb-summary__line" data-kind={extra.kind}>
+      <span className="bb-summary__name">{extra.name}</span>
+      <span className="bb-summary__amount">
+        <LineAmount line={extra} currency={currency} />
+      </span>
+    </li>
+  );
+  // Paid now and waiting for a quote, in one list (see `cartLineGroups`).
+  const groups = cartLineGroups(quoted, lines);
+  const groupOf = new Map<number, CartLineGroup["kind"]>();
+  for (const g of groups) for (const i of g.indexes) groupOf.set(i, g.kind);
   return (
     <section className="bb-summary" aria-label="Order summary">
       <ul className="bb-summary__lines">
-        {lines.map((line, i) => {
-          const q = quoted.lines[i];
-          const amount = quoted.amounts[i];
-          const placed =
-            c.failure &&
-            (c.failure.kind === "invalid" ||
-              c.failure.kind === "belowMinimum" ||
-              c.failure.kind === "priceUnavailable") &&
-            c.failure.lineIndex === i
-              ? c.failure
-              : null;
-          const flagged = placed != null;
-          // An add-on charged apart on some of the items: what each part is.
-          const parts = quoted.parts[i] ?? [];
-          // An add-on is charged for its listing's items, as the quote says.
-          const count =
-            line.kind === "addon" || q?.kind === "addon"
-              ? q?.quantity
-              : line.quantity;
-          return (
+        {groups.flatMap((g) => [
+          g.label ? (
             <li
-              key={i}
-              className="bb-summary__line"
-              data-invalid={flagged ? "" : undefined}
+              key={`group-${g.kind}`}
+              className="bb-summary__group"
+              data-group={g.kind}
             >
-              <span className="bb-summary__name">
-                {cartLineName(line)}
-                {count != null && parts.length === 0 ? ` × ${count}` : ""}
-              </span>
-              <span className="bb-summary__amount">
-                {amount != null && q ? (
-                  <LineAmount
-                    line={
-                      parts.some((p) => isQuotedLine(p))
-                        ? { quoteStatus: "pending" }
-                        : q
-                    }
-                    cents={amount}
-                    currency={currency}
-                  />
-                ) : (
-                  "—"
-                )}
-                {parts.map((part, j) => (
-                  <span key={j} className="bb-cart__part bb-hint">
-                    <span>
-                      {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
-                    </span>
-                    <LineAmount line={part} currency={currency} />
-                  </span>
-                ))}
-              </span>
-              {flagged && (
-                <span className="bb-error" role="alert">
-                  {placed!.message}
-                </span>
-              )}
+              {g.label}
             </li>
-          );
-        })}
-        {quoted.extraLines.map((extra, i) => (
-          <li
-            key={`extra-${i}`}
-            className="bb-summary__line"
-            data-kind={extra.kind}
-          >
-            <span className="bb-summary__name">{extra.name}</span>
-            <span className="bb-summary__amount">
-              <LineAmount line={extra} currency={currency} />
-            </span>
-          </li>
-        ))}
+          ) : null,
+          ...g.indexes.map((i) => renderLine(lines[i]!, i)),
+          ...g.extraLines.map((x) =>
+            renderExtra(x, quoted.extraLines.indexOf(x))
+          ),
+        ])}
       </ul>
       {cartHref && (
         <Link href={cartHref} className="bb-link">
@@ -777,12 +792,8 @@ function TotalsFigures({
       {quote.taxNote && (
         <p className="bb-hint bb-totals__note">{quote.taxNote}</p>
       )}
-      {quote.quoteRequest ? (
-        <p className="bb-hint bb-totals__note">{QUOTE_REQUEST_TERMS}</p>
-      ) : (
-        hasQuotedLines(quote.lines ?? []) && (
-          <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
-        )
+      {quoteTotalsNote(quote) && (
+        <p className="bb-hint bb-totals__note">{quoteTotalsNote(quote)}</p>
       )}
     </>
   );

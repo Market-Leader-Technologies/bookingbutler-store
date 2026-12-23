@@ -12,6 +12,7 @@ import {
   type QuoteCheckout,
 } from "./cart";
 import type { StoreClient } from "./client";
+import { holdsLines, isQuotedLine } from "./format";
 import {
   classifyError,
   HTTP,
@@ -635,4 +636,91 @@ export function singleLineCart(
       })),
     ],
   };
+}
+
+// ─── Cart groups ─────────────────────────────────────────────────────────────
+
+/** The group headings of a cart ordered with some lines waiting for a quote. */
+export const PAY_NOW_LABEL = "Pay now";
+export const WAITING_LABEL = "Waiting for a quote";
+
+/**
+ * One group of a cart's lines, in the order to draw them: `all` when the
+ * cart is not split (no heading), else `payNow` then `waiting`, each with
+ * its heading. `indexes` are the cart's line indexes; `extraLines` the rows
+ * the quote adds (setup fees) that belong to the group.
+ */
+export interface CartLineGroup {
+  kind: "all" | "payNow" | "waiting";
+  label?: string;
+  indexes: number[];
+  extraLines: QuoteLine[];
+}
+
+/**
+ * The cart's lines in the groups to draw: paid now, and waiting for a quote,
+ * when the quote `holdsLines`; one `all` group otherwise.
+ *
+ * The groups hold still while a changed cart is priced again: a line the
+ * current answer doesn't cover yet stays where the last answer put its
+ * listing and price, so editing a waiting line's quantity or answers never
+ * moves its row (and an upload in its form is not lost). Draw every group in
+ * one list with stable keys, headings as rows of their own.
+ */
+export function cartLineGroups(
+  view: Pick<QuoteView, "quote" | "answer" | "lines" | "parts" | "extraLines">,
+  lines: readonly Pick<CartLine, "listingId" | "priceId">[]
+): CartLineGroup[] {
+  const all = lines.map((_, i) => i);
+  const latest = view.quote ?? view.answer?.data;
+  if (!holdsLines(latest))
+    return [{ kind: "all", indexes: all, extraLines: view.extraLines }];
+  // What the newest answer said, by listing and price, then by listing.
+  const byPrice = new Map<string, boolean>();
+  const byListing = new Map<string, boolean>();
+  const answer = view.answer;
+  if (answer) {
+    const quoted = answer.data.lines ?? [];
+    const added = quoted.slice(answer.sent.length);
+    answer.sent.forEach((sent, j) => {
+      const waits =
+        isQuotedLine(quoted[j]) ||
+        added.some((l) => l.addedFor === j && isQuotedLine(l));
+      const key = `${sent.listingId}|${sent.priceId}`;
+      byPrice.set(key, waits || byPrice.get(key) === true);
+      byListing.set(
+        sent.listingId,
+        waits || byListing.get(sent.listingId) === true
+      );
+    });
+  }
+  const waits = (i: number): boolean => {
+    const current = view.lines[i];
+    if (current)
+      return isQuotedLine(current) || (view.parts[i] ?? []).some(isQuotedLine);
+    const line = lines[i]!;
+    return (
+      byPrice.get(`${line.listingId}|${line.priceId}`) ??
+      byListing.get(line.listingId) ??
+      false
+    );
+  };
+  const payNow = all.filter((i) => !waits(i));
+  const waiting = all.filter(waits);
+  if (waiting.length === 0)
+    return [{ kind: "all", indexes: all, extraLines: view.extraLines }];
+  return [
+    {
+      kind: "payNow",
+      label: PAY_NOW_LABEL,
+      indexes: payNow,
+      extraLines: view.extraLines.filter((x) => !isQuotedLine(x)),
+    },
+    {
+      kind: "waiting",
+      label: WAITING_LABEL,
+      indexes: waiting,
+      extraLines: view.extraLines.filter((x) => isQuotedLine(x)),
+    },
+  ];
 }

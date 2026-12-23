@@ -529,7 +529,7 @@ export interface paths {
         /**
          * Check out a store cart
          * @description Unauthenticated. Turns a shopper's cart into an order waiting for payment: each line names a listing the store shows and a live, one-time price of one of its options (subscription prices are refused), all in one currency, at most 100 lines of at most 999 each (the lines the server adds count too: a setup fee, the rest of an add-on priced apart). When the store has delivery methods, shippingMethodId names one that POST /public/stores/{storeId}/shipping-options offers this cart (checked again here, so a method switched off or out of reach since is refused), and a delivered method takes shippingAddress; a store with none sells for pickup and takes neither. Tax is worked out now, once, on the goods and the shipping charge: at the shop's address for a pickup, at the delivery address otherwise; it is final, and the shopper is never treated as tax-exempt. Returns the order with its token: the checkout page is at that token, and pays it with POST /public/orders/{token}/payment-intent. 404 for a store that is not public; 400 when the store does not take orders online (no online payments, or no connected Stripe or Square account that can take a card); 503 when tax cannot be worked out just now. Nothing is kept for a refused cart. An unpaid order is deleted after 30 days. A temporary store past its closing time refuses this with code STORE_CLOSED. Lines are priced together, as POST /public/stores/{storeId}/quote prices them: the lines of one listing count as one run for a price with quantity breaks, an add-on line (a price from the listing's addons) is charged for the listing's items in the cart, and the setup fees the prices charge once are added as lines of their own (kind setup). Refused with a code: BELOW_MINIMUM_QUANTITY when a listing's items come to fewer than a price's minimum, ADDON_REQUIRED when an add-on the listing requires is missing, or the cart has none of a group of which it requires one (addons[].requiredGroup), PRICE_UNAVAILABLE when a price cannot be worked out. With cartToken the order is tied to a stored cart, which is emptied when the order is placed; 409 with code CART_ORDERED when an order was already placed from it.
-         *     Quote requests: a cart is asked for, not ordered, when it has a line at a price the shop sets after reviewing the work (prices[].quoted) and that line is one of a listing's options, or an add-on of a listing whose quoteScope is listing (the default). The whole cart then becomes a draft estimate for the shop to price and send, with every line, option, answer and upload and the delivery choice kept; no order is made, nothing is charged, no card is asked for, and the store needs no payment processor. The answer is 202 with PublicQuoteRequestResponse, and the cart (cartToken) is finished. POST /public/stores/{storeId}/quote says beforehand which it will be (quoteRequest). A cart whose only quoted lines are add-ons of listings with quoteScope quoted_lines is ordered as before (201): the rest is paid now and the quoted lines wait on the order (quoteStatus pending) for the estimate the shop sends.
+         *     Quote requests: a listing in the cart waits for a quote when the cart takes it at a price the shop sets after reviewing the work (prices[].quoted): one of its options, or an add-on when its quoteScope is listing (the default). A cart in which every listing waits is asked for, not ordered: it becomes a draft estimate for the shop to price and send, with every line, option, answer and upload and the delivery choice kept; no order is made, nothing is charged, no card is asked for, and the store needs no payment processor. The answer is 202 with PublicQuoteRequestResponse, and the cart (cartToken) is finished. POST /public/stores/{storeId}/quote says beforehand which it will be (quoteRequest). Any other cart is ordered (201): what has a price is paid now, with the shipping charge, and every line of a listing that waits is held on the order with no amount (quoteStatus pending; listedAmountCents is what the catalog showed for one that has a price) until the customer accepts the estimate the shop sends, which prices those lines and asks the deposit the estimate sets. A listing with quoteScope quoted_lines holds only its quoted add-ons; the rest of it is paid now.
          */
         post: {
             parameters: {
@@ -586,7 +586,7 @@ export interface paths {
                         };
                     };
                 };
-                /** @description The cart was already ordered (code CART_ORDERED), another checkout of it was made at the same moment (code CHECKOUT_REPLACED), an earlier checkout of the cart is being paid (code PAYMENT_IN_PROGRESS at a shop on Square), or an upload was used by another order */
+                /** @description The cart was already ordered (code CART_ORDERED), another checkout of it was made at the same moment (code CHECKOUT_REPLACED), an earlier checkout of the cart is being paid (code PAYMENT_IN_PROGRESS; wait and ask again, whether the cart is being ordered or asked for as a quote), or an upload was used by another order */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -827,7 +827,7 @@ export interface paths {
         /**
          * Price a cart
          * @description Unauthenticated. What a checkout of this cart would charge, worked out by the checkout's own code, so a page shows these figures and adds nothing up itself: each line's amount (a price with a rate, by length, area, volume or weight, in tiers, with a minimum, is priced from the line's quantity and size, so call this as the shopper types a size), its payment timing and the part due now (a deposit, or 0 for a line invoiced later), the subtotal, and the due-now and balance split. With shippingMethodId (and shippingAddress for a delivered method), the shipping charge too; with includeTax, the tax and the total, as the checkout will charge them (complete true). Send includeTax at the checkout step only: with Stripe Tax each tax quote is a calculation on the shop's account. Refused as a checkout is: a price not for sale in its listing, a size missing for a price by size (400 keyed lines[i].size) or sent for a price that is not, a delivery method not offered for this cart or address (400, code DELIVERY_METHOD_UNAVAILABLE), and a closed store (400, code STORE_CLOSED). 503 when tax could not be worked out just now. Nothing is stored. The lines are priced together: those of one listing are a run, so a price with quantity breaks reads the listing's items in the cart (6 S and 6 2XL of a shirt are priced as 12), and an add-on line is charged for those items. What a price asks besides the quantity (prices[].ask) is answered in rateChoices (400 keyed lines[i].rateChoices otherwise). lines[i] answers the i-th line sent; after them come lines nobody sent, which the checkout adds too: the rest of an add-on priced differently on some of the items (kind addon, the same priceId; lines[i] is then its first part, at that part's quantity), and the setup fees the prices charge once (kind setup), each with addedFor, the index of the line sent that it belongs to. Refused as the checkout is, with the same codes: BELOW_MINIMUM_QUANTITY (keyed lines[i].quantity), ADDON_REQUIRED (keyed lines), PRICE_UNAVAILABLE (keyed lines[i].priceId), and an add-on with none of its listing's items in the cart. With includeTax, a required question whose answer the price or the size is worked out from (a field with rateChoice or attribute) is needed too (400 keyed lines[i].fields.<key>), though rateChoices says the count; until then rateChoices alone is enough to be shown a price.
-         *     quoteRequest true says a checkout of this cart asks the shop for a quote and orders nothing (see the checkout): nothing is due, no tax is worked out and no payment processor is needed, so with includeTax such a cart is answered complete with taxCents 0 at a store that takes no payments online, where any other cart is refused.
+         *     quoteRequest true says a checkout of this cart asks the shop for a quote and orders nothing, because every listing in it waits for one (see the checkout): nothing is due, no tax is worked out and no payment processor is needed, so with includeTax such a cart is answered complete with taxCents 0 at a store that takes no payments online, where any other cart is refused. A cart that also buys something payable is quoted as the order it will be (quoteRequest false), with the lines that wait at quoteStatus pending and in no total.
          */
         post: {
             parameters: {
@@ -1461,6 +1461,15 @@ export interface components {
              *     the line is called: the listing, the add-on, or "<name> setup".
              */
             kind?: components["schemas"]["models.LineKind"];
+            /**
+             * @description ListedAmountCents is what the catalog priced a line that waits all the
+             *     same: it was bought from a listing that waits as a whole for the quote
+             *     of another of its lines (the shirts whose print is quoted). Present only
+             *     while quoteStatus is set on such a line; amountCents is 0 while it is
+             *     pending, and this is what the shopper was shown, not money owed. Show
+             *     it as "$120.00, once the quote is accepted".
+             */
+            listedAmountCents?: number;
             listingId?: string;
             name?: string;
             /**
@@ -1531,7 +1540,10 @@ export interface components {
             lines?: components["schemas"]["handlers.PublicCartQuoteLine"][];
             /**
              * @description QuoteRequest says a checkout of this cart asks the shop for a quote
-             *     and orders nothing: dueNowCents is 0, no tax is worked out (taxCents 0
+             *     and orders nothing, because everything in it waits for one. False on
+             *     a cart that is ordered with some lines held (quoteStatus pending on
+             *     those lines; they are in no total here). When true: dueNowCents is 0,
+             *     no tax is worked out (taxCents 0
              *     even when complete), every line is invoice_later, and the amounts are
              *     what the shop's estimate starts from, not a charge. Label the button
              *     "Request a quote" and show no payment step.
@@ -1611,7 +1623,7 @@ export interface components {
             size?: components["schemas"]["LineSize"];
         };
         /**
-         * @description What a checkout made of a cart. quote_requested: the cart had something at a price the shop sets after reviewing the work, so nothing was ordered or charged and the shop will send an estimate
+         * @description What a checkout made of a cart. quote_requested: everything in the cart waits for a price the shop sets after reviewing the work, so nothing was ordered or charged and the shop will send an estimate
          * @enum {string}
          */
         "handlers.PublicCheckoutOutcome": "quote_requested";
@@ -1895,6 +1907,15 @@ export interface components {
              *     the run's items (a print), or a setup fee the run paid once.
              */
             kind?: components["schemas"]["models.LineKind"];
+            /**
+             * @description ListedAmountCents is what the catalog priced a line that waits all the
+             *     same: it was bought from a listing that waits as a whole for the quote
+             *     of another of its lines (the shirts whose print is quoted). Present only
+             *     while quoteStatus is set on such a line; amountCents is 0 while it is
+             *     pending, and this is what the shopper was shown, not money owed. Show
+             *     it as "$120.00, once the quote is accepted".
+             */
+            listedAmountCents?: number;
             listingId?: string;
             /**
              * @description Name is the listing's name and Options the option chosen, by option
@@ -2251,7 +2272,7 @@ export interface components {
          */
         "models.LineKind": "item" | "addon" | "setup";
         /**
-         * @description Where a line sold at a price the shop sets after reviewing the work stands: pending until it has an amount, set once it has one (typed by staff, or accepted by the customer on the estimate that answers the order), or declined when the customer accepted that estimate without it
+         * @description Where a line that waits for a quote stands (one sold at a price the shop sets after reviewing the work, or one bought with it from a listing that waits as a whole): pending until it has an amount, set once it has one (typed by staff, or accepted by the customer on the estimate that answers the order), or declined when the customer accepted that estimate without it
          * @enum {string}
          */
         "models.LineQuoteStatus": "pending" | "set" | "declined";

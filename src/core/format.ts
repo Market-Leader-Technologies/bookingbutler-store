@@ -68,17 +68,24 @@ export function formatMoney(
 export const QUOTED_PRICE_TEXT = "Quoted after review";
 
 /**
- * Under the totals of a cart, quote or order with a line still to be quoted:
- * its 0 is in none of the figures as a price.
+ * Under the totals of a cart, quote or order that is paid now with some
+ * lines waiting for a quote: those lines are in none of the figures, and
+ * nothing of them is charged until the customer accepts the shop's quote.
  */
 export const QUOTED_TOTALS_NOTE =
-  "Items quoted after review aren't in these totals. The shop prices them once it has seen the work, and invoices them then.";
+  "The shop will send a quote for the rest. Nothing of it is charged until you accept.";
+
+/** After a waiting line's catalog price (`listedAmountCents`). */
+export const LISTED_AMOUNT_SUFFIX = ", once the quote is accepted";
 
 /**
- * A quote or order line whose amount the shop has yet to set
- * (`quoteStatus: "pending"`). Its `amountCents` is 0, which means "to be
- * quoted", never free: show `QUOTED_PRICE_TEXT` (or `lineAmountText`)
- * instead. A line the shop has priced (`set`) shows its amount as any other.
+ * A quote or order line waiting for the shop's quote
+ * (`quoteStatus: "pending"`): one at a price the shop sets after seeing the
+ * work, or one bought with it from a listing that waits as a whole (the
+ * shirts whose print is quoted). Its `amountCents` is 0, which is not a
+ * price: show `lineAmountText` (the catalog's `listedAmountCents` "…, once
+ * the quote is accepted", else `QUOTED_PRICE_TEXT`), and add it to no
+ * total. A line the shop has priced (`set`) shows its amount as any other.
  */
 export const isQuotedLine = <T extends { quoteStatus?: LineQuoteStatus }>(
   line: T | null | undefined
@@ -100,24 +107,128 @@ export const isDeclinedLine = <T extends { quoteStatus?: LineQuoteStatus }>(
   line: T | null | undefined
 ): boolean => line?.quoteStatus === "declined";
 
+/**
+ * The lines paid now: those with no `quoteStatus`. On a cart quote that is
+ * ordered with some lines waiting (`quoteRequest` false), every total covers
+ * these alone (and the whole shipping charge).
+ */
+export const payNowLines = <T extends { quoteStatus?: LineQuoteStatus }>(
+  lines: readonly T[]
+): T[] => lines.filter((l) => l.quoteStatus == null);
+
+/**
+ * The lines waiting for the shop's quote (`isQuotedLine`): in no total, not
+ * charged until the customer accepts the quote. On an order, lines the
+ * quote has since priced (`set`) or left out (`declined`) are in neither
+ * this nor `payNowLines`.
+ */
+export const waitingLines = <T extends { quoteStatus?: LineQuoteStatus }>(
+  lines: readonly T[]
+): T[] => lines.filter((l) => isQuotedLine(l));
+
+/**
+ * Whether a cart quote is an order with some lines waiting for a quote: the
+ * checkout charges what has a price and holds the rest. Draw the cart in two
+ * groups then (`cartLineGroups`). False for a quote request, where
+ * everything waits and nothing is paid.
+ */
+export const holdsLines = (
+  quote:
+    | {
+        quoteRequest?: boolean;
+        lines?: readonly { quoteStatus?: LineQuoteStatus }[];
+      }
+    | null
+    | undefined
+): boolean =>
+  quote != null &&
+  quote.quoteRequest !== true &&
+  hasQuotedLines(quote.lines ?? []);
+
 /** Whether any of these lines is still to be quoted (`isQuotedLine`). */
 export const hasQuotedLines = (
   lines: readonly ({ quoteStatus?: LineQuoteStatus } | null | undefined)[]
 ): boolean => lines.some(isQuotedLine);
 
 /**
- * A quote or order line's amount: "$25.00", "Quoted after review" for a
- * line still to be quoted, or "Declined" for one the customer left out of
- * the shop's quote. "—" when there is no amount.
+ * A quote or order line's amount: "$25.00"; for a line waiting for a quote,
+ * "$120.00, once the quote is accepted" when the catalog priced it
+ * (`listedAmountCents`), else "Quoted after review"; or "Declined" for one
+ * the customer left out of the shop's quote. "—" when there is no amount.
  */
 export function lineAmountText(
-  line: { amountCents?: number; quoteStatus?: LineQuoteStatus },
+  line: AmountLine | null | undefined,
   currency?: CurrencyCode | string,
-  options: FormatOptions = {}
+  options: FormatOptions & AmountOfOptions = {}
 ): string {
-  if (isQuotedLine(line)) return QUOTED_PRICE_TEXT;
-  if (isDeclinedLine(line)) return DECLINED_LINE_TEXT;
-  return formatMoney(line.amountCents, currency, options);
+  const amount = lineAmountOf(line, options);
+  switch (amount.kind) {
+    case "listed":
+      return (
+        formatMoney(amount.cents, currency, options) + LISTED_AMOUNT_SUFFIX
+      );
+    case "pending":
+      return QUOTED_PRICE_TEXT;
+    case "declined":
+      return DECLINED_LINE_TEXT;
+    case "priced":
+      return formatMoney(amount.cents, currency, options);
+    case "unavailable":
+      return "—";
+  }
+}
+
+/** What a quote or order line says about its amount; the fields that decide it. */
+export type AmountLine = {
+  amountCents?: number;
+  quoteStatus?: LineQuoteStatus;
+  listedAmountCents?: number;
+};
+
+/**
+ * What to show for a line's amount, decided once for every renderer
+ * (`lineAmountText`, `<LineAmount>`, your own):
+ *
+ * - `priced`: an amount to show, `cents`.
+ * - `listed`: waiting for a quote, with the catalog's price, `cents`
+ *   ("$120.00, once the quote is accepted"). Not money owed.
+ * - `pending`: waiting for a quote with no price ("Quoted after review").
+ * - `declined`: left out of the accepted quote ("Declined"), never billed.
+ * - `unavailable`: no figure yet (a quote on its way).
+ */
+export type LineAmountState =
+  | { kind: "priced"; cents: number }
+  | { kind: "listed"; cents: number }
+  | { kind: "pending" }
+  | { kind: "declined" }
+  | { kind: "unavailable" };
+
+export interface AmountOfOptions {
+  /**
+   * An add-on charged apart on some of the items: its parts. When any part
+   * waits, the whole line says `pending` and each part says its own.
+   */
+  parts?: readonly AmountLine[];
+  /** The amount to show when priced, if not the line's own (the parts summed by the quoter). */
+  cents?: number | null;
+}
+
+/** Decides what a line's amount is (`LineAmountState`). */
+export function lineAmountOf(
+  line: AmountLine | null | undefined,
+  { parts, cents }: AmountOfOptions = {}
+): LineAmountState {
+  if (line == null) return { kind: "unavailable" };
+  if (parts?.some(isQuotedLine)) return { kind: "pending" };
+  if (isQuotedLine(line))
+    return line.listedAmountCents != null
+      ? { kind: "listed", cents: line.listedAmountCents }
+      : { kind: "pending" };
+  if (isDeclinedLine(line)) return { kind: "declined" };
+  const figure = cents ?? line.amountCents;
+  return figure != null && Number.isFinite(figure)
+    ? { kind: "priced", cents: figure }
+    : { kind: "unavailable" };
 }
 
 // ─── Quote requests ──────────────────────────────────────────────────────────
@@ -143,6 +254,76 @@ export const QUOTE_REQUEST_TAX_TEXT = "Tax is added on your invoice";
 /** The confirmation's heading and sentence after a quote request. */
 export const QUOTE_REQUESTED_TITLE = "Quote requested";
 export const QUOTE_REQUESTED_TEXT = "The shop will send your quote.";
+
+// ─── Checkout mode ───────────────────────────────────────────────────────────
+
+/**
+ * What a checkout of this cart will be, from its quote (never from the
+ * cart's lines):
+ *
+ * - `standard`: an order, paid at checkout.
+ * - `mixed`: one order; what has a price is paid now, and the lines that
+ *   wait for a quote are held until the customer accepts it.
+ * - `quoteRequest`: everything waits; asked for, nothing ordered or charged.
+ *
+ * `standard` until a quote has answered.
+ */
+export type CheckoutMode = "standard" | "mixed" | "quoteRequest";
+
+export function checkoutMode(
+  quote: QuoteForMode | null | undefined
+): CheckoutMode {
+  if (quote?.quoteRequest === true) return "quoteRequest";
+  return holdsLines(quote) ? "mixed" : "standard";
+}
+
+type QuoteForMode = {
+  quoteRequest?: boolean;
+  lines?: readonly { quoteStatus?: LineQuoteStatus }[];
+};
+
+/** The checkout button's text: "Request a quote", or "Continue to payment". */
+export const CHECKOUT_LABEL = "Continue to payment";
+export const checkoutLabel = (mode: CheckoutMode): string =>
+  mode === "quoteRequest" ? QUOTE_REQUEST_LABEL : CHECKOUT_LABEL;
+
+/**
+ * The sentence under a quote's totals: the request's terms, or, for an
+ * order with lines held, that the rest waits for the shop's quote.
+ */
+export function quoteTotalsNote(
+  quote: QuoteForMode | null | undefined
+): string | undefined {
+  const mode = checkoutMode(quote);
+  if (mode === "quoteRequest") return QUOTE_REQUEST_TERMS;
+  if (mode === "mixed") return QUOTED_TOTALS_NOTE;
+  return undefined;
+}
+
+/**
+ * Whether the totals split into "Due today" and "Invoiced later": some line
+ * paid now is paid in part (a deposit) or invoiced later. Never on a quote
+ * request (nothing is due), and lines waiting for a quote don't count.
+ */
+export function paysInParts(
+  quote:
+    | {
+        quoteRequest?: boolean;
+        lines?: readonly {
+          quoteStatus?: LineQuoteStatus;
+          paymentTiming?: PaymentTiming;
+        }[];
+      }
+    | null
+    | undefined
+): boolean {
+  if (!quote || checkoutMode(quote) === "quoteRequest") return false;
+  return payNowLines(quote.lines ?? []).some(
+    (l) =>
+      l.paymentTiming === "deposit_at_checkout" ||
+      l.paymentTiming === "invoice_later"
+  );
+}
 
 // ─── Sizes and rates ─────────────────────────────────────────────────────────
 

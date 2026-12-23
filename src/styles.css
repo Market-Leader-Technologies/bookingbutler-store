@@ -826,6 +826,17 @@
   }
 
   /* An order line the customer left out of the shop's quote: never billed. */
+  /* A cart's group heading: paid now, or waiting for a quote. */
+  .bb-cart__group,
+  .bb-summary__group {
+    padding: 8px 12px;
+    font-weight: 600;
+    background: var(--bb-surface-2);
+  }
+  .bb-cart__lines + .bb-cart__lines {
+    margin-top: 12px;
+  }
+
   .bb-declined {
     color: var(--bb-muted);
     text-decoration: line-through;

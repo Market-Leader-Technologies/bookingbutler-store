@@ -365,22 +365,20 @@
         sizeFromDraft,
         emptySizeDraft,
         refusalMessage,
-        checkoutRequest,
         classifyError,
         isDelivered,
         addressIncomplete,
         EMAIL_SHAPE,
         redirectToCheckout,
+        safeHttpUrl,
         isQuoteRequested,
-        cartLineKey,
-        isQuotedLine,
-        hasQuotedLines,
+        createCheckout,
+        cartLineGroups,
+        checkoutMode,
+        checkoutLabel,
+        quoteTotalsNote,
         lineAmountText,
-        QUOTED_PRICE_TEXT,
-        QUOTED_TOTALS_NOTE,
-        QUOTE_REQUEST_LABEL,
         QUOTE_REQUEST_TAX_TEXT,
-        QUOTE_REQUEST_TERMS,
         QUOTE_REQUESTED_TITLE,
         QUOTE_REQUESTED_TEXT,
         singleLineCart,
@@ -721,10 +719,8 @@
       function renderCart() {
         const c = cart.getSnapshot();
         const v = goods.view();
-        $("lines").innerHTML =
-          c.lines
-            .map((l, i) => {
-              return `<div class="line"><strong>${esc(l.name)}</strong>${cartLineDetail(l) ? `<span class="muted">${esc(cartLineDetail(l))}</span>` : ""}
+        const row = (l, i) => {
+          return `<div class="line"><strong>${esc(l.name)}</strong>${cartLineDetail(l) ? `<span class="muted">${esc(cartLineDetail(l))}</span>` : ""}
             <div class="row" style="align-items:center">${
               isAddonLine(l)
                 ? "" // charged for the listing's items: no quantity of its own
@@ -735,11 +731,12 @@
               <button class="btn" type="button" data-rm="${i}">Remove</button>
               <span style="margin-left:auto">${
                 v.amounts[i] != null
-                  ? // A line the shop prices after review: its 0 is not free.
+                  ? // Waiting for a quote: never its 0 (lineAmountOf decides).
                     esc(
-                      isQuotedLine(v.lines[i]) || hasQuotedLines(v.parts[i])
-                        ? QUOTED_PRICE_TEXT
-                        : formatMoney(v.amounts[i], l.currency)
+                      lineAmountText(v.lines[i], l.currency, {
+                        parts: v.parts[i],
+                        cents: v.amounts[i],
+                      })
                     )
                   : v.failed
                     ? "—"
@@ -753,15 +750,22 @@
                   )
                   .join("")
               }</span></div></div>`;
-            })
-            .join("") +
-            // Setup fees: rows the quote adds.
-            v.extraLines
-              .map(
-                (x) =>
-                  `<div class="line"><div class="row"><span>${esc(x.name)}</span><span style="margin-left:auto">${esc(lineAmountText(x, v.quote.currency))}</span></div></div>`
-              )
-              .join("") || `<p class="muted">Your cart is empty.</p>`;
+        };
+        // Setup fees: rows the quote adds.
+        const extraRow = (x) =>
+          `<div class="line"><div class="row"><span>${esc(x.name)}</span><span style="margin-left:auto">${esc(lineAmountText(x, v.quote.currency))}</span></div></div>`;
+        // Paid now and waiting for a quote (`cartLineGroups`); the totals
+        // cover only what is paid now.
+        const html = cartLineGroups(v, c.lines)
+          .map(
+            (g) =>
+              (g.label ? `<h3>${esc(g.label)}</h3>` : "") +
+              g.indexes.map((i) => row(c.lines[i], i)).join("") +
+              g.extraLines.map(extraRow).join("")
+          )
+          .join("");
+        $("lines").innerHTML =
+          html || `<p class="muted">Your cart is empty.</p>`;
         $("subtotal").textContent =
           v.subtotalCents != null
             ? formatMoney(v.subtotalCents, v.quote.currency)
@@ -771,15 +775,11 @@
                 ? "…"
                 : "—";
         // A quote request is asked for at checkout: nothing is charged now.
-        const request = v.quote?.quoteRequest === true;
-        $("cartTotal").textContent = request
-          ? "Delivery at checkout, tax on your invoice"
-          : "Tax and delivery at checkout";
-        $("cartNote").textContent = request
-          ? QUOTE_REQUEST_TERMS
-          : hasQuotedLines(v.quote?.lines ?? [])
-            ? QUOTED_TOTALS_NOTE
-            : "";
+        $("cartTotal").textContent =
+          checkoutMode(v.quote) === "quoteRequest"
+            ? "Delivery at checkout, tax on your invoice"
+            : "Tax and delivery at checkout";
+        $("cartNote").textContent = quoteTotalsNote(v.quote) ?? "";
         show($("quoteErr"), v.error);
       }
       $("lines").addEventListener("click", (e) => {
@@ -848,10 +848,11 @@
               : (v.error ?? "Working out the total…");
           return;
         }
-        // The server's word: this cart is asked for at checkout, not ordered.
-        $("coBtn").textContent = q.quoteRequest
-          ? QUOTE_REQUEST_LABEL
-          : "Continue to payment";
+        // What submitting does, from a quote for the cart as it is now:
+        // never the held figures, which may be for an older cart.
+        $("coBtn").textContent = checkoutLabel(
+          checkoutMode(v.quote ?? goods.view().quote)
+        );
         if (q.quoteRequest) {
           // Nothing is due and no tax is worked out: it is on the invoice.
           $("totals").innerHTML = `
@@ -859,7 +860,9 @@
           ${q.shipping ? `<div><dt>${esc(q.shipping.name || "Delivery")}</dt><dd>${q.shipping.chargeCents ? m(q.shipping.chargeCents) : "Free"}</dd></div>` : ""}
           <div><dt>Tax</dt><dd>${esc(QUOTE_REQUEST_TAX_TEXT)}</dd></div>
           <div><dt><strong>Estimated total before tax</strong></dt><dd><strong>${m(q.totalCents)}</strong></dd></div>`;
-          $("totalNote").textContent = QUOTE_REQUEST_TERMS;
+          $("totalNote").textContent = v.held
+            ? "Busy just now. Updating the total in a few seconds…"
+            : QUOTE_REQUEST_TERMS;
           return;
         }
         $("totals").innerHTML = `
@@ -870,15 +873,16 @@
           <div><dt>Due today</dt><dd>${m(q.dueNowCents)}</dd></div>`;
         $("totalNote").textContent = v.held
           ? "Busy just now. Updating the total in a few seconds…"
-          : [q.taxNote, hasQuotedLines(q.lines ?? []) && QUOTED_TOTALS_NOTE]
-              .filter(Boolean)
-              .join(" ");
+          : [q.taxNote, quoteTotalsNote(q)].filter(Boolean).join(" ");
       });
       goods.subscribe(renderCart);
       cart.subscribe(refresh);
       refresh();
 
-      let lastOrder = null; // the last checkout made on this page
+      // The submission's rules (stored cart first, ids not amounts, a
+      // tokenless order reused, a quote request finishing the cart while
+      // keeping what was added meanwhile) live in the core.
+      const checkout = createCheckout({ client, cart });
       $("checkout").addEventListener("submit", async (e) => {
         e.preventDefault();
         $("requested").hidden = true;
@@ -899,56 +903,26 @@
         show($("coErr"), "");
         $("coBtn").disabled = true;
         try {
-          // Lines are {listingId, priceId, quantity, size?, rateChoices?,
-          // fields?}: never amounts. cartToken ties the order to the stored
-          // cart; the cart is not cleared (the server empties it once paid).
-          await cart.flush();
-          const cartToken = cart.token();
-          const sent = cart.getSnapshot();
-          const body = checkoutRequest(sent, { name, email }, d.shipping, {
-            cartToken,
-          });
-          // With a token the server closes the cart's earlier checkouts.
-          // Without one it can't: an unchanged cart goes back to its pay
-          // page, so it isn't paid for twice.
-          const key = JSON.stringify(body);
-          const result =
-            !cartToken && lastOrder?.key === key
-              ? lastOrder.order
-              : await client.checkout(body);
+          const result = await checkout.submit({ name, email }, d.shipping);
           if (isQuoteRequested(result)) {
-            // A 202: asked for, not ordered. No pay page; the stored cart
-            // is finished, so start a new one and say what happened.
-            lastOrder = null;
-            // Lines added while the request was out weren't in it: keep
-            // them, in a new cart.
-            const sentKeys = new Set(sent.lines.map(cartLineKey));
-            const added = cart
-              .getSnapshot()
-              .lines.filter((l) => !sentKeys.has(cartLineKey(l)));
-            cart.discard();
-            $("checkout").hidden = true;
-            if (added.length) cart.addMany(added);
-            const shop =
-              result.shopUrl && /^https?:/.test(result.shopUrl)
-                ? `<a href="${esc(result.shopUrl)}">Back to the shop</a>`
-                : "";
+            // A 202: asked for, not ordered. No pay page; the form comes
+            // back with the next cart (or now, if lines were added).
+            $("checkout").hidden = cart.getSnapshot().lines.length === 0;
+            const shopUrl = safeHttpUrl(result.shopUrl);
             $("requested").hidden = false;
             $("requested").innerHTML =
               `<h3 style="margin:0">${esc(QUOTE_REQUESTED_TITLE)}</h3>
               <p>${esc(QUOTE_REQUESTED_TEXT)}</p>
               ${result.customerEmail ? `<p class="muted">The email you gave: ${esc(result.customerEmail)}</p>` : ""}
-              ${shop}`;
+              ${shopUrl ? `<a href="${esc(shopUrl)}">Back to the shop</a>` : ""}`;
             return;
           }
-          lastOrder = { key, order: result };
           redirectToCheckout(result.checkoutUrl);
         } catch (err) {
           const f = classifyError(err, {
             lineNames: cart.getSnapshot().lines.map((l) => l.name),
           });
-          show($("coErr"), f.message);
-          if (f.kind === "cartOrdered") cart.discard();
+          show($("coErr"), f.message); // CART_ORDERED: the cart is forgotten
           if (f.kind === "invalid" && f.refetchShipping) {
             methodId = undefined;
             shipping.refetch();

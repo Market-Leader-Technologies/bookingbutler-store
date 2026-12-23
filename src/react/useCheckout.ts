@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addressIncomplete,
   cartLineKey,
+  createCheckout,
   cartLineName,
-  checkoutRequest,
+  checkoutMode,
   classifyError,
   EMAIL_SHAPE,
   EMPTY_ADDRESS,
@@ -18,6 +19,7 @@ import {
   type Address,
   type CheckoutContact,
   type CheckoutField,
+  type CheckoutMode,
   type CheckoutResult,
   type CheckoutShipping,
   type FieldErrors,
@@ -85,6 +87,12 @@ export interface UseCheckoutResult {
    * payment step and no "due today". False until a quote has answered.
    */
   quoteRequest: boolean;
+  /**
+   * What submitting will do, from the current quote (`checkoutMode`):
+   * `standard` or `mixed` (an order to pay; `mixed` holds lines for a
+   * quote) or `quoteRequest`.
+   */
+  mode: CheckoutMode;
   /**
    * The quote request the last submit made (a 202), until the form is used
    * again: show a confirmation in place of the form. The cart is empty.
@@ -157,11 +165,10 @@ export function useCheckout({
   /** The cart's lines as the confirmation found them: any change ends it. */
   const linesAtRequest = useRef<unknown>(null);
   const refs = useRef<Partial<Record<CheckoutField, HTMLElement>>>({});
-  /**
-   * The last order made in this visit without a stored cart, and the request
-   * it was made from.
-   */
-  const lastOrder = useRef<{ key: string; order: Order } | null>(null);
+  const checkout = useMemo(
+    () => createCheckout({ client, cart: cart.store }),
+    [client, cart.store]
+  );
   const { lines } = cart;
   const failure = feedback.failure;
   const setFailure = useCallback(
@@ -223,7 +230,8 @@ export function useCheckout({
   // from the lines (a listing can sell its items now and quote the add-on).
   // Only a quote for the cart as it is now: a held (rate-limited) answer may
   // be for an older cart that was a request when this one is not.
-  const quoteRequest = (taxed.quote ?? goods.quote)?.quoteRequest === true;
+  const mode = checkoutMode(taxed.quote ?? goods.quote);
+  const quoteRequest = mode === "quoteRequest";
   const sizesMissing = lines.some(lineNeedsSize);
   const choicesMissing = lines.some(lineNeedsChoice);
   useRequiredAddonRepair(goods.failure ?? failure);
@@ -365,35 +373,12 @@ export function useCheckout({
       else redirectToCheckout(url);
     };
     try {
-      // The stored cart has its token (and the latest lines) before the
-      // order is tied to it.
-      await cart.store.flush().catch(() => {});
-      const cartToken = cart.store.token();
-      const sent = cart.store.getSnapshot();
-      const body = checkoutRequest(sent, contact, deliveryChoice, {
-        cartToken,
-      });
-      const key = JSON.stringify(body);
-      const last = lastOrder.current;
-      if (!cartToken && last?.key === key && last.order.checkoutUrl) {
-        // No token for the server to close the first checkout by: pay that
-        // one. With a token its page may be dead (replaced in another tab).
-        go(last.order.checkoutUrl, last.order);
-        return last.order;
-      }
-      const result = await client.checkout(body);
+      // Saves the stored cart first, ties the order to it, reuses an
+      // unchanged tokenless order, and settles the cart with the answer.
+      const result = await checkout.submit(contact, deliveryChoice);
       if (isQuoteRequested(result)) {
-        // Asked for, not ordered: no pay page. The stored cart is finished,
-        // as after an order; the same checkout again would be CART_ORDERED.
-        lastOrder.current = null;
-        // Lines added while the request was out were not in it: keep them,
-        // in a new cart (the finished one's token is dropped).
-        const sentKeys = new Set(sent.lines.map(cartLineKey));
-        const added = cart.store
-          .getSnapshot()
-          .lines.filter((l) => !sentKeys.has(cartLineKey(l)));
-        cart.store.discard();
-        if (added.length) cart.store.addMany(added);
+        // Asked for, not ordered: no pay page. The cart was finished; what
+        // the shopper added meanwhile is the next cart.
         linesAtRequest.current = cart.store.getSnapshot().lines;
         setTouched(false);
         setQuoteRequested(result);
@@ -409,7 +394,6 @@ export function useCheckout({
         });
         return order;
       }
-      lastOrder.current = cartToken ? null : { key, order };
       go(url, order);
       return order;
     } catch (err) {
@@ -417,8 +401,7 @@ export function useCheckout({
         lineNames: lines.map(cartLineName),
       });
       setFailure(refused);
-      // Already ordered from this cart (paid in another tab): it is finished.
-      if (refused.kind === "cartOrdered") cart.store.discard();
+      // CART_ORDERED: the controller has forgotten the cart already.
       // ADDRESS_REQUIRED keeps the delivery choice: only the address is missing.
       if (refused.kind === "invalid" && refused.refetchShipping) {
         setMethodId(undefined);
@@ -446,6 +429,7 @@ export function useCheckout({
     goods,
     taxed,
     quoteRequest,
+    mode,
     quoteRequested,
     dismissQuoteRequested: () => setQuoteRequested(null),
     sizesMissing,

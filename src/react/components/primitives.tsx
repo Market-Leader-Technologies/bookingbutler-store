@@ -14,13 +14,15 @@ import {
   fieldChoices,
   formatMoney,
   formatTier,
-  isDeclinedLine,
   isQuotedLine,
   isUpload,
   LENGTH_UNITS,
   measureUnitLabel,
   moneyDecimals,
   DECLINED_LINE_TEXT,
+  lineAmountOf,
+  type AmountLine,
+  LISTED_AMOUNT_SUFFIX,
   QUOTED_PRICE_TEXT,
   rateHasAmounts,
   sortedTiers,
@@ -71,36 +73,58 @@ export function Money({
 }
 
 /**
- * A quote or order line's amount: the server's figure, "Quoted after
- * review" while the shop has yet to price it (its 0 is never free), or
+ * A quote or order line's amount: the server's figure; while it waits for a
+ * quote, its catalog price "…, once the quote is accepted" or "Quoted after
+ * review" (its 0 is never free); or
  * "Declined", struck through, for an order line the customer left out of
  * the shop's quote.
  */
 export function LineAmount({
   line,
-  cents = line.amountCents,
+  parts,
+  cents,
   currency,
   className,
 }: {
-  line: { amountCents?: number; quoteStatus?: LineQuoteStatus };
+  line: AmountLine;
+  /** An add-on charged apart on some of the items: its parts (any waiting makes the line wait). */
+  parts?: readonly AmountLine[];
   /** The amount to show when priced, if not the line's own (an add-on's parts summed). */
   cents?: number | null;
   currency?: CurrencyCode | string;
   className?: string;
 }) {
-  if (isQuotedLine(line))
-    return (
-      <span className={cx("bb-quoted", className)} data-state="quoted">
-        {QUOTED_PRICE_TEXT}
-      </span>
-    );
-  if (isDeclinedLine(line))
-    return (
-      <span className={cx("bb-declined", className)} data-state="declined">
-        {DECLINED_LINE_TEXT}
-      </span>
-    );
-  return <Money cents={cents} currency={currency} className={className} />;
+  const amount = lineAmountOf(line, { parts, cents });
+  switch (amount.kind) {
+    case "listed":
+      // Priced by the catalog, but waiting with its listing for the quote.
+      return (
+        <span className={cx("bb-quoted", className)} data-state="listed">
+          <Money cents={amount.cents} currency={currency} />
+          {LISTED_AMOUNT_SUFFIX}
+        </span>
+      );
+    case "pending":
+      return (
+        <span className={cx("bb-quoted", className)} data-state="quoted">
+          {QUOTED_PRICE_TEXT}
+        </span>
+      );
+    case "declined":
+      return (
+        <span className={cx("bb-declined", className)} data-state="declined">
+          {DECLINED_LINE_TEXT}
+        </span>
+      );
+    case "priced":
+      return (
+        <Money cents={amount.cents} currency={currency} className={className} />
+      );
+    case "unavailable":
+      return (
+        <Money cents={undefined} currency={currency} className={className} />
+      );
+  }
 }
 
 /** A small spinner with an accessible name. */

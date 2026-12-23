@@ -4,6 +4,7 @@ import { useId, type ReactNode } from "react";
 import {
   QUOTE_REQUESTED_TEXT,
   QUOTE_REQUESTED_TITLE,
+  safeHttpUrl,
   type QuoteRequested,
 } from "@bookingbutler/store";
 import { cx } from "./primitives";
@@ -15,19 +16,6 @@ export interface QuoteRequestConfirmationProps {
   backLabel?: ReactNode;
   className?: string;
 }
-
-/** Only http(s) links are drawn, so a tampered response can't run script. */
-const safeHref = (url: string | undefined): string | undefined => {
-  if (!url) return undefined;
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" || u.protocol === "http:"
-      ? u.toString()
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
 
 /**
  * What the shopper sees after a checkout asked the shop for a quote: no
@@ -42,7 +30,7 @@ export function QuoteRequestConfirmation({
   className,
 }: QuoteRequestConfirmationProps) {
   const email = request.customerEmail?.trim();
-  const shopHref = safeHref(request.shopUrl);
+  const shopHref = safeHttpUrl(request.shopUrl);
   const titleId = `bb-qr-${useId().replace(/:/g, "")}`;
   return (
     <section

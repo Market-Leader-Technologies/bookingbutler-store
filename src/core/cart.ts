@@ -1092,3 +1092,32 @@ export function cartFromStored(local: Cart, stored: StoredCartLine[]): Cart {
   }
   return sanitizeCart({ lines });
 }
+
+/**
+ * What the shopper added to `current` after `sent` went to checkout: lines
+ * that weren't sent, and, for a line that was, the units added since (an
+ * identical item merges into its line, so its quantity is what grew). An
+ * add-on is kept only beside an item of its listing that is kept too: it is
+ * charged for those items, and the ones it was added for were sent.
+ * Use it when a checkout finished the cart (a quote request) to start the
+ * next cart with what wasn't in it.
+ */
+export function linesAddedSince(sent: Cart, current: Cart): CartLine[] {
+  const sentQuantity = new Map<string, number>();
+  for (const line of sent.lines)
+    sentQuantity.set(
+      cartLineKey(line),
+      (sentQuantity.get(cartLineKey(line)) ?? 0) + line.quantity
+    );
+  const kept: CartLine[] = [];
+  for (const line of current.lines) {
+    const before = sentQuantity.get(cartLineKey(line));
+    if (before == null) kept.push(line);
+    else if (!isAddonLine(line) && line.quantity > before)
+      kept.push({ ...line, quantity: line.quantity - before });
+  }
+  const itemListings = new Set(
+    kept.filter((l) => !isAddonLine(l)).map((l) => l.listingId)
+  );
+  return kept.filter((l) => !isAddonLine(l) || itemListings.has(l.listingId));
+}

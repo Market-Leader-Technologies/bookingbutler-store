@@ -67,7 +67,7 @@ describe("a line quoted after review", () => {
     expect(row.getAttribute("data-state")).toBe("quoted");
     expect(row.textContent).not.toContain("$0.00");
     expect(
-      screen.getByText(/quoted after review aren't in these totals/i)
+      screen.getByText(/The shop will send a quote for the rest/)
     ).toBeTruthy();
   });
 });
