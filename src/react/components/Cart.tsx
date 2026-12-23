@@ -5,7 +5,10 @@ import {
   answerSummary,
   askedChoices,
   cartLineKey,
+  hasQuotedLines,
   isAddonLine,
+  isQuotedLine,
+  QUOTED_TOTALS_NOTE,
   rateHasAmounts,
   formatLinePricing,
   isBySize,
@@ -49,6 +52,7 @@ import {
 import {
   cx,
   LineFieldsForm,
+  LineAmount,
   Money,
   QuantityStepper,
   RateChoicePicker,
@@ -327,6 +331,9 @@ export function Cart({
           const quoted = pricing.lines[index];
           const parts = pricing.parts[index] ?? [];
           const amount = pricing.amounts[index];
+          // Still to be quoted by the shop: its 0 is never a price.
+          const pending =
+            isQuotedLine(quoted) || parts.some((p) => isQuotedLine(p));
           // Only "Remove" for a line that can't be bought: no longer sold,
           // or a price the shop has to fix.
           const removeOnly =
@@ -394,13 +401,15 @@ export function Cart({
               data-unavailable={line.unavailable ? "" : undefined}
               data-invalid={flagged || hasFieldErrors ? "" : undefined}
               data-state={
-                amount != null
-                  ? "priced"
-                  : lineNeedsSize(line)
-                    ? "needs-size"
-                    : lineNeedsChoice(line)
-                      ? "needs-choice"
-                      : "pricing"
+                pending
+                  ? "quoted"
+                  : amount != null
+                    ? "priced"
+                    : lineNeedsSize(line)
+                      ? "needs-size"
+                      : lineNeedsChoice(line)
+                        ? "needs-choice"
+                        : "pricing"
               }
             >
               <div className="bb-cart__line-head">
@@ -433,8 +442,8 @@ export function Cart({
                         {quoted.quantity === 1 ? "item" : "items"}
                       </p>
                     )
-                  ) : quoted?.unitAmountCents != null &&
-                    !(line.rate && isBySize(line.rate)) ? (
+                  ) : line.quoted || pending ? null : quoted?.unitAmountCents !=
+                      null && !(line.rate && isBySize(line.rate)) ? (
                     // The quote's figure: the price a pricing matrix sets
                     // depends on every line of the listing.
                     <p className="bb-hint">
@@ -560,8 +569,12 @@ export function Cart({
                   </button>
                 )}
                 <span className="bb-cart__amount">
-                  {amount != null ? (
-                    <Money cents={amount} currency={line.currency} />
+                  {amount != null && quoted ? (
+                    <LineAmount
+                      line={pending ? { quoteStatus: "pending" } : quoted}
+                      cents={amount}
+                      currency={line.currency}
+                    />
                   ) : working ? (
                     <Spinner label="Working out the price" />
                   ) : (
@@ -573,10 +586,7 @@ export function Cart({
                       <span>
                         {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
                       </span>
-                      <Money
-                        cents={part.amountCents}
-                        currency={line.currency}
-                      />
+                      <LineAmount line={part} currency={line.currency} />
                       {extrasText(part) && (
                         <span className="bb-cart__breakdown">
                           {extrasText(part)}
@@ -620,7 +630,7 @@ export function Cart({
             <div className="bb-cart__line-foot">
               <span className="bb-cart__name">{extra.name}</span>
               <span className="bb-cart__amount">
-                <Money cents={extra.amountCents} currency={currency} />
+                <LineAmount line={extra} currency={currency} />
               </span>
             </div>
           </li>
@@ -665,6 +675,9 @@ export function Cart({
           <dd>Tax and delivery at checkout</dd>
         </div>
       </dl>
+      {pricing.quote && hasQuotedLines(pricing.quote.lines ?? []) && (
+        <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+      )}
       {toChoose.length > 0 && (
         <div className="bb-alert" role="alert">
           {toChoose.map((missing, i) => (

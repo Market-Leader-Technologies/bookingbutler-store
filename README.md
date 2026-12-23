@@ -293,17 +293,17 @@ import the stylesheet, and every element has a stable `bb-` class plus
 `data-state` / `data-selected` / `data-invalid` attributes to style against.
 Each takes a `className`.
 
-| Component                                                                                                          | What it is                                                                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<StoreProvider>`                                                                                                  | `storeId`; optional `baseUrl`, `fetch`, `client`, `cart`, `storage`, `locale`, `linkComponent`, `paths`, `initialStore`                                                                                         |
-| `<ListingGrid>`                                                                                                    | the listings as cards, "Load more"; `params`, `initialData`, `href`, `onSelect`, `renderCard`                                                                                                                   |
-| `<ListingCard>`                                                                                                    | one card: image, name, "From $40 · $20 today", payment note                                                                                                                                                     |
-| `<ListingDetail>`                                                                                                  | images, price or rate + tier table, options (swatches for colours), what the price asks, add-ons with their own forms, size, the line's form (file uploads included), the server's price, quantity, Add to cart |
-| `<AddToCartButton>`                                                                                                | with a `selection` (from `useListingSelection`) or a ready `line`                                                                                                                                               |
-| `<Cart>`                                                                                                           | lines with quantity, size and details; server-priced amounts, subtotal, due today / invoiced later                                                                                                              |
-| `<Checkout>`                                                                                                       | delivery options + address, contact, the taxed totals, "Continue to payment" → pay page                                                                                                                         |
-| `<ReceiptLink token order?>`                                                                                       | "Download receipt" for a placed order; disabled while it downloads, refusals said under it                                                                                                                      |
-| `<SizeInput>`, `<LineFieldsForm>`, `<RateChoicePicker>`, `<Swatch>`, `<RateTable>`, `<Money>`, `<QuantityStepper>` | the pieces, for your own layouts                                                                                                                                                                                |
+| Component                                                                                                                          | What it is                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<StoreProvider>`                                                                                                                  | `storeId`; optional `baseUrl`, `fetch`, `client`, `cart`, `storage`, `locale`, `linkComponent`, `paths`, `initialStore`                                                                                         |
+| `<ListingGrid>`                                                                                                                    | the listings as cards, "Load more"; `params`, `initialData`, `href`, `onSelect`, `renderCard`                                                                                                                   |
+| `<ListingCard>`                                                                                                                    | one card: image, name, "From $40 · $20 today", payment note                                                                                                                                                     |
+| `<ListingDetail>`                                                                                                                  | images, price or rate + tier table, options (swatches for colours), what the price asks, add-ons with their own forms, size, the line's form (file uploads included), the server's price, quantity, Add to cart |
+| `<AddToCartButton>`                                                                                                                | with a `selection` (from `useListingSelection`) or a ready `line`                                                                                                                                               |
+| `<Cart>`                                                                                                                           | lines with quantity, size and details; server-priced amounts, subtotal, due today / invoiced later                                                                                                              |
+| `<Checkout>`                                                                                                                       | delivery options + address, contact, the taxed totals, "Continue to payment" → pay page                                                                                                                         |
+| `<ReceiptLink token order?>`                                                                                                       | "Download receipt" for a placed order; disabled while it downloads, refusals said under it                                                                                                                      |
+| `<SizeInput>`, `<LineFieldsForm>`, `<RateChoicePicker>`, `<Swatch>`, `<RateTable>`, `<Money>`, `<LineAmount>`, `<QuantityStepper>` | the pieces, for your own layouts                                                                                                                                                                                |
 
 `data-state` values: listings `loading | ready | empty | error`; cart
 `empty | loading | ready | error`; cart line `priced | pricing | needs-size | needs-choice`;
@@ -394,6 +394,27 @@ instead of the page guessing.
 The token is all there is: the cart isn't tied to a signed-in shopper, and
 another device has another cart. The stored cart prices nothing; the quote
 still says what it comes to.
+
+## Quoted after review
+
+Some prices are set by the shop once it has seen the work (custom artwork, a
+print it has to look at first). Such a price has `quoted: true` and
+`unitAmountCents: 0`, and the 0 never means free: `priceText(price)` says
+"Quoted after review". A line at it comes back from the quote and the order
+with `quoteStatus: "pending"`, `amountCents: 0` and nothing due today. It is
+always invoiced later, once the shop has priced it (`quoteStatus: "set"`).
+
+- `isQuotedLine(line)`: the line is still waiting for its price. Show
+  `lineAmountText(line)` (or `<LineAmount line={line} />`) in place of its
+  amount, never `formatMoney(line.amountCents)`.
+- `hasQuotedLines(quote.lines)`: show `QUOTED_TOTALS_NOTE` under the totals,
+  since the waiting lines are in none of them.
+- An add-on can be paid for differently from the items it goes on (a shirt
+  paid at checkout, its print invoiced later): `addon.paymentTiming` and
+  `addon.deposit`. `addonTermsText(addon)` says how. The cart line carries
+  them, and the quote's line says what each part is due.
+
+`<Cart>`, `<Checkout>` and the listing's add-on picker do all of this already.
 
 ## Pricing matrices and add-ons
 
@@ -763,6 +784,8 @@ STORE_ERROR_CODES  // all of them; type StoreErrorCode
 formatMoney  priceText  formatRate  formatTier  formatSize  formatLinePricing
 rateHasAmounts  minQuantityText  minItemMeasureText  setupFeeText
 cardPriceText  paymentTermsText  quotedTermsText  shippingChargeText
+addonTermsText  isQuotedLine  hasQuotedLines  lineAmountText
+QUOTED_PRICE_TEXT  QUOTED_TOTALS_NOTE
 SizeDraft helpers: emptySizeDraft  sizeFromDraft  checkSizeDraft  sizeDraftFrom
 redirectToCheckout(url)
 // and every API type: Store, Listing, Price, Quote, QuoteLine, Order, OrderLine

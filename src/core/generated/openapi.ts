@@ -1113,9 +1113,9 @@ export interface components {
             value?: string;
         };
         /** @enum {string} */
-        "errors.ConflictErrorCode": "CART_ORDERED" | "CHECKOUT_REPLACED" | "PAYMENT_IN_PROGRESS" | "AMOUNT_CHANGED" | "CUSTOM_DOMAIN_IN_USE";
+        "errors.ConflictErrorCode": "CART_ORDERED" | "CHECKOUT_REPLACED" | "PAYMENT_IN_PROGRESS" | "AMOUNT_CHANGED" | "CUSTOM_DOMAIN_IN_USE" | "member_mailbox_shared";
         /** @enum {string} */
-        "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "SUB_ACCOUNT_CAPABILITIES_FROM_PLAN" | "NOTHING_TO_PAY" | "COPY_SOURCE_CONFIG_INVALID" | "JOB_NOT_READY_FOR_PRODUCTION" | "RECORD_LINK_EXPIRED" | "PRODUCT_IN_USE" | "BELOW_MINIMUM_QUANTITY" | "PRICE_UNAVAILABLE" | "ADDON_REQUIRED" | "LINE_NEEDS_SPLITTING" | "PHOTO_MODEL_CANNOT_READ" | "PHOTO_NOT_AN_IMAGE" | "PHOTO_TOO_LARGE" | "PHOTO_NOT_PREPARED";
+        "errors.ValidationErrorCode": "VALIDATION_ERROR" | "FIELD_VALIDATION_ERROR" | "REQUIRED_FIELD_ERROR" | "INVALID_FILE_TYPE" | "BLOCKED_FILE_TYPE" | "STRIPE_PRICE_MISMATCH" | "CALL_REFUSED" | "AMBIGUOUS_BILLING_ACCOUNT" | "BILLING_ACCOUNT_COMPANY_MISMATCH" | "BILLING_ACCOUNT_INACTIVE" | "BILLED_BY_ACTIVE_RECURRING_INVOICES" | "CONTACT_HAS_COMPANY_LINKS" | "NAMED_ON_ACTIVE_RECURRING_INVOICES" | "STORE_CLOSED" | "STORE_HAS_NO_DELIVERY" | "DELIVERY_METHOD_REQUIRED" | "DELIVERY_METHOD_UNAVAILABLE" | "ADDRESS_REQUIRED" | "STORE_NOT_TAKING_ORDERS" | "SUB_ACCOUNT_CAPABILITIES_FROM_PLAN" | "LINE_QUOTE_PENDING" | "NOTHING_TO_PAY" | "COPY_SOURCE_CONFIG_INVALID" | "JOB_NOT_READY_FOR_PRODUCTION" | "RECORD_LINK_EXPIRED" | "PRODUCT_IN_USE" | "BELOW_MINIMUM_QUANTITY" | "PRICE_UNAVAILABLE" | "ADDON_REQUIRED" | "LINE_NEEDS_SPLITTING" | "PHOTO_MODEL_CANNOT_READ" | "PHOTO_NOT_AN_IMAGE" | "PHOTO_TOO_LARGE" | "PHOTO_NOT_PREPARED" | "mailbox_use_google_sign_in" | "mailbox_use_microsoft_sign_in";
         "handlers.ConflictErrorResponse": {
             code?: components["schemas"]["errors.ConflictErrorCode"];
             error?: string;
@@ -1469,6 +1469,14 @@ export interface components {
              *     listing's items in the cart, whatever was sent.
              */
             quantity?: number;
+            /**
+             * @description QuoteStatus is present on a line sold at a price the shop sets after
+             *     reviewing the work: pending while it has none, when amountCents is 0
+             *     and means "to be quoted", never free (show "quoted after review");
+             *     set once the shop gave it an amount, which is on the order's balance.
+             *     Such a line is always invoice_later.
+             */
+            quoteStatus?: components["schemas"]["models.LineQuoteStatus"];
             size?: components["schemas"]["LineSize"];
             /** @description TaxCents is the tax on the line's due-now part; 0 until complete. */
             taxCents?: number;
@@ -1714,6 +1722,7 @@ export interface components {
             typography?: components["schemas"]["models.FontFamily"];
         };
         "handlers.PublicListingAddonResponse": {
+            deposit?: components["schemas"]["handlers.ListingDepositBody"];
             /**
              * @description Fields is the form a line of this add-on answers: the artwork, where
              *     it goes, the inks. Two prints are two lines, each with its answers;
@@ -1726,6 +1735,14 @@ export interface components {
              */
             maxSize?: components["schemas"]["LineSize"];
             name?: string;
+            /**
+             * @description PaymentTiming is present when the add-on is paid for differently from
+             *     the items it goes on (a shirt paid at checkout, its print invoiced
+             *     later), and Deposit with a deposit timing. Absent, a line of it is
+             *     paid as the option it goes on is. The quote says what each line comes
+             *     to and what of it is due now either way.
+             */
+            paymentTiming?: components["schemas"]["models.PaymentTiming"];
             prices?: components["schemas"]["handlers.PublicPriceResponse"][];
             productId?: string;
             /**
@@ -1879,6 +1896,14 @@ export interface components {
              */
             quantity?: string;
             /**
+             * @description QuoteStatus is present on a line sold at a price the shop sets after
+             *     reviewing the work: pending while it has none, when amountCents is 0
+             *     and means "to be quoted", never free (show "quoted after review");
+             *     set once the shop gave it an amount, which is on the order's balance.
+             *     Such a line is always invoice_later.
+             */
+            quoteStatus?: components["schemas"]["models.LineQuoteStatus"];
+            /**
              * @description RunID is the line's run, the lines of one design whose quantities
              *     counted together when they were priced, and RunLabel what it is
              *     called; both absent on a line on its own.
@@ -2017,6 +2042,15 @@ export interface components {
              *     price.
              */
             kind?: components["schemas"]["models.PriceKind"];
+            /**
+             * @description Quoted says the shop sets what this comes to after it has seen the
+             *     work. unitAmountCents is 0 and fromCents absent, and neither means
+             *     free: show "quoted after review". A line at it may carry a size (how
+             *     large the print is), which the shop prices from. The quote and the
+             *     order answer such a line with quoteStatus pending, no amount and
+             *     nothing due at checkout; it is invoiced once the shop has priced it.
+             */
+            quoted?: boolean;
             /**
              * @description Rate is present when the price is by size, in tiers or has a minimum:
              *     draw a size input for a basis of length, area, volume or weight, show the
@@ -2171,6 +2205,11 @@ export interface components {
          * @enum {string}
          */
         "models.LineKind": "item" | "addon" | "setup";
+        /**
+         * @description Where a line sold at a price the shop sets after reviewing the work stands: pending until staff set its amount, set after
+         * @enum {string}
+         */
+        "models.LineQuoteStatus": "pending" | "set";
         "models.LinkedRecordRef": {
             id?: string;
             label?: string;

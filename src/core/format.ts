@@ -3,8 +3,10 @@ import type {
   CurrencyCode,
   Deposit,
   LinePricing,
+  LineQuoteStatus,
   LineSize,
   Listing,
+  ListingAddon,
   Price,
   PricingBasis,
   PricingRate,
@@ -55,6 +57,50 @@ export function formatMoney(
   const digits = nf.resolvedOptions().maximumFractionDigits ?? 2;
   // Moving the decimal point for display, not arithmetic on a price.
   return nf.format(cents / 10 ** digits);
+}
+
+// ─── Quoted after review ─────────────────────────────────────────────────────
+
+/**
+ * What a price the shop sets after seeing the work (`price.quoted`) says in
+ * place of an amount, and what a line at it says while it waits for one.
+ */
+export const QUOTED_PRICE_TEXT = "Quoted after review";
+
+/**
+ * Under the totals of a cart, quote or order with a line still to be quoted:
+ * its 0 is in none of the figures as a price.
+ */
+export const QUOTED_TOTALS_NOTE =
+  "Items quoted after review aren't in these totals. The shop prices them once it has seen the work, and invoices them then.";
+
+/**
+ * A quote or order line whose amount the shop has yet to set
+ * (`quoteStatus: "pending"`). Its `amountCents` is 0, which means "to be
+ * quoted", never free: show `QUOTED_PRICE_TEXT` (or `lineAmountText`)
+ * instead. A line the shop has priced (`set`) shows its amount as any other.
+ */
+export const isQuotedLine = <T extends { quoteStatus?: LineQuoteStatus }>(
+  line: T | null | undefined
+): boolean => line?.quoteStatus === "pending";
+
+/** Whether any of these lines is still to be quoted (`isQuotedLine`). */
+export const hasQuotedLines = (
+  lines: readonly ({ quoteStatus?: LineQuoteStatus } | null | undefined)[]
+): boolean => lines.some(isQuotedLine);
+
+/**
+ * A quote or order line's amount: "$25.00", or "Quoted after review" for a
+ * line still to be quoted. "—" when there is no amount.
+ */
+export function lineAmountText(
+  line: { amountCents?: number; quoteStatus?: LineQuoteStatus },
+  currency?: CurrencyCode | string,
+  options: FormatOptions = {}
+): string {
+  return isQuotedLine(line)
+    ? QUOTED_PRICE_TEXT
+    : formatMoney(line.amountCents, currency, options);
 }
 
 // ─── Sizes and rates ─────────────────────────────────────────────────────────
@@ -281,9 +327,12 @@ export const cadenceLabel = (cadence?: BillingCadence | null): string =>
  * $1.00"). "Priced by size" when nothing can be said without a size.
  */
 export function priceText(
-  price: SizedPrice & Pick<Price, "unitAmountCents" | "currency" | "fromCents">,
+  price: SizedPrice &
+    Pick<Price, "unitAmountCents" | "currency" | "fromCents" | "quoted">,
   options: FormatOptions = {}
 ): string {
+  // Its 0 means "to be quoted", never free.
+  if (price.quoted) return QUOTED_PRICE_TEXT;
   const currency = price.currency ?? "USD";
   if (price.rate && rateHasAmounts(price.rate))
     return formatRate(price.rate, currency, options);
@@ -380,6 +429,22 @@ export function paymentTermsText(
     default:
       return undefined;
   }
+}
+
+/**
+ * For an add-on paid for differently from the items it goes on
+ * (`addon.paymentTiming`): "Invoiced when ready: nothing to pay today" for
+ * a print invoiced later on a shirt paid now, "Paid in full today", or the
+ * deposit. Nothing when the add-on is paid as the option it goes on is.
+ */
+export function addonTermsText(
+  addon: Pick<ListingAddon, "paymentTiming" | "deposit">,
+  currency?: CurrencyCode | string,
+  options: FormatOptions = {}
+): string | undefined {
+  if (!addon.paymentTiming) return undefined;
+  if (addon.paymentTiming === "full_at_checkout") return "Paid in full today";
+  return paymentTermsText(addon, currency, options);
 }
 
 /** "Refundable if the order is canceled." for a listing's deposit. */

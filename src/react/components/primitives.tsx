@@ -14,10 +14,12 @@ import {
   fieldChoices,
   formatMoney,
   formatTier,
+  isQuotedLine,
   isUpload,
   LENGTH_UNITS,
   measureUnitLabel,
   moneyDecimals,
+  QUOTED_PRICE_TEXT,
   rateHasAmounts,
   sortedTiers,
   tierStartLabel,
@@ -30,6 +32,7 @@ import {
   type FieldDrafts,
   type FieldErrors,
   type FormField,
+  type LineQuoteStatus,
   type Price,
   type PricingBasis,
   type PricingRate,
@@ -63,6 +66,31 @@ export function Money({
       {formatMoney(cents, currency, { locale })}
     </span>
   );
+}
+
+/**
+ * A quote or order line's amount: the server's figure, or "Quoted after
+ * review" while the shop has yet to price it (its 0 is never free).
+ */
+export function LineAmount({
+  line,
+  cents = line.amountCents,
+  currency,
+  className,
+}: {
+  line: { amountCents?: number; quoteStatus?: LineQuoteStatus };
+  /** The amount to show when priced, if not the line's own (an add-on's parts summed). */
+  cents?: number | null;
+  currency?: CurrencyCode | string;
+  className?: string;
+}) {
+  if (isQuotedLine(line))
+    return (
+      <span className={cx("bb-quoted", className)} data-state="quoted">
+        {QUOTED_PRICE_TEXT}
+      </span>
+    );
+  return <Money cents={cents} currency={currency} className={className} />;
 }
 
 /** A small spinner with an accessible name. */

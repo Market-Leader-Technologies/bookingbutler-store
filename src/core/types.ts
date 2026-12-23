@@ -91,6 +91,12 @@ export type LineKind = S["models.LineKind"];
 /** A price: `standard` for what an option sells at, `addon` for an add-on's. */
 export type PriceKind = S["models.PriceKind"];
 export type OrderPaymentStatus = S["models.OrderPaymentStatus"];
+/**
+ * A quote or order line sold at a price the shop sets after reviewing the
+ * work: `pending` while it has no amount yet (its `amountCents` is 0 and
+ * means "to be quoted", never free), `set` once the shop has priced it.
+ */
+export type LineQuoteStatus = S["models.LineQuoteStatus"];
 
 /** `GET /public/stores/{storeId}/listings` query: search, filter and page. */
 export type ListListingsParams = NonNullable<
@@ -124,6 +130,10 @@ export const PAYMENT_TIMINGS = [
   "deposit_at_checkout",
   "invoice_later",
 ] as const satisfies readonly PaymentTiming[];
+export const LINE_QUOTE_STATUSES = [
+  "pending",
+  "set",
+] as const satisfies readonly LineQuoteStatus[];
 export const DEPOSIT_KINDS = [
   "amount",
   "percent",

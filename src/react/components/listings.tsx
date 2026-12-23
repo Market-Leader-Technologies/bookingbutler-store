@@ -2,14 +2,18 @@
 
 import { useState, type ReactNode } from "react";
 import {
+  addonTermsText,
   cadenceLabel,
   cardPriceText,
   cardTermsText,
   cartLineDetail,
   listingDocuments,
   MAX_LINE_QUANTITY,
+  hasQuotedLines,
+  isQuotedLine,
   pickedChoices,
   priceText,
+  QUOTED_TOTALS_NOTE,
   quotedPartLabel,
   refusalMessage,
   sameLine,
@@ -33,6 +37,7 @@ import {
 import {
   cx,
   LineFieldsForm,
+  LineAmount,
   Money,
   RateChoicePicker,
   RateTable,
@@ -301,6 +306,7 @@ function LinePrice({ s }: { s: ListingSelection }) {
     count: l.kind === "addon" && l.quantity != null ? ` × ${l.quantity}` : "",
     where: where && ` on ${where}`,
     amountCents: l.amountCents,
+    ...(l.quoteStatus ? { quoteStatus: l.quoteStatus } : {}),
   });
   const more = [
     ...quote.addonLines.flatMap((l, i) => {
@@ -315,18 +321,20 @@ function LinePrice({ s }: { s: ListingSelection }) {
   if (line?.amountCents != null && more.length === 0)
     return (
       <p className="bb-line-price" role="status" data-state="ready">
-        <Money
-          cents={line.amountCents}
+        <LineAmount
+          line={line}
           currency={currency}
           className="bb-line-price__amount"
         />
-        {s.quantity > 1 && line.unitAmountCents != null && (
-          <span className="bb-line-price__each">
-            {" "}
-            for {s.quantity} ·{" "}
-            <Money cents={line.unitAmountCents} currency={currency} /> each
-          </span>
-        )}
+        {s.quantity > 1 &&
+          line.unitAmountCents != null &&
+          !isQuotedLine(line) && (
+            <span className="bb-line-price__each">
+              {" "}
+              for {s.quantity} ·{" "}
+              <Money cents={line.unitAmountCents} currency={currency} /> each
+            </span>
+          )}
       </p>
     );
   if (line?.amountCents != null)
@@ -338,7 +346,7 @@ function LinePrice({ s }: { s: ListingSelection }) {
               {s.listing?.name ?? "Item"} × {s.quantity}
             </dt>
             <dd>
-              <Money cents={line.amountCents} currency={currency} />
+              <LineAmount line={line} currency={currency} />
             </dd>
           </div>
           {more.map((l, i) => (
@@ -349,7 +357,7 @@ function LinePrice({ s }: { s: ListingSelection }) {
                 {l.where}
               </dt>
               <dd>
-                <Money cents={l.amountCents} currency={currency} />
+                <LineAmount line={l} currency={currency} />
               </dd>
             </div>
           ))}
@@ -364,6 +372,9 @@ function LinePrice({ s }: { s: ListingSelection }) {
             </dd>
           </div>
         </dl>
+        {hasQuotedLines([line, ...more]) && (
+          <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+        )}
       </div>
     );
   if (quote.failure?.kind === "belowMinimum")
@@ -557,6 +568,8 @@ function AddonField({
   const locale = useLocale();
   const name = a.addon.name ?? "Add-on";
   const had = a.inCart.length > 0;
+  // Paid apart from the item it goes on (a print invoiced later).
+  const terms = addonTermsText(a.addon, a.price.currency, { locale });
   return (
     <div className="bb-addon" data-required={a.required ? "" : undefined}>
       <label className="bb-check" htmlFor={id}>
@@ -574,6 +587,7 @@ function AddonField({
           {a.required ? " · required" : ""}
         </span>
       </label>
+      {terms && <p className="bb-hint bb-addon__terms">{terms}</p>}
       {had && (
         <p className="bb-hint">
           {[

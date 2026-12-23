@@ -92,7 +92,16 @@ export interface CartLine {
   form?: FormField[];
   /** The answers, as typed; turned into checkout's `fields` when sent. */
   answers?: FieldDrafts;
-  /** How this line is paid for, as the option said when it was added. */
+  /**
+   * The price is set by the shop after it has seen the work
+   * (`price.quoted`): `unitAmountCents` is 0 and means "to be quoted", and
+   * the quote answers the line with `quoteStatus: "pending"`.
+   */
+  quoted?: true;
+  /**
+   * How this line is paid for, as the option (or, for an add-on paid apart
+   * from its items, the add-on) said when it was added.
+   */
   paymentTiming?: PaymentTiming;
   deposit?: Deposit;
   /**
@@ -592,6 +601,7 @@ function storedLine(line: CartLine): CartLine {
     answers: _answers,
     paymentTiming,
     deposit,
+    quoted,
     rate,
     sizeBasis,
     sizeUnit,
@@ -622,6 +632,7 @@ function storedLine(line: CartLine): CartLine {
       : {}),
     ...(isRecord(fields) ? { fields } : {}),
     ...(required === true ? { required } : {}),
+    ...(quoted === true ? { quoted } : {}),
     ...(unavailable === true ? { unavailable } : {}),
     ...(isStrings(expiredUploads) ? { expiredUploads } : {}),
     ...storedForm(v),

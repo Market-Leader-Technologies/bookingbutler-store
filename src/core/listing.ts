@@ -219,6 +219,7 @@ export function lineFromListing({
     ...(answers && Object.keys(answers).length > 0 ? { answers } : {}),
     ...(terms.paymentTiming ? { paymentTiming: terms.paymentTiming } : {}),
     ...(terms.deposit ? { deposit: terms.deposit } : {}),
+    ...(price.quoted ? { quoted: true as const } : {}),
     ...(price.rate ? { rate: price.rate } : {}),
     ...sizeAsked(price),
     ...(size ? { size } : {}),
@@ -306,6 +307,10 @@ const describeAddon = (
   unitAmountCents: price.unitAmountCents ?? 0,
   currency: price.currency ?? listing.currency ?? "USD",
   ...(addon.thumbnail?.url ? { imageUrl: addon.thumbnail.url } : {}),
+  // Paid apart from its items (a print invoiced later on a shirt paid now).
+  ...(addon.paymentTiming ? { paymentTiming: addon.paymentTiming } : {}),
+  ...(addon.paymentTiming && addon.deposit ? { deposit: addon.deposit } : {}),
+  ...(price.quoted ? { quoted: true as const } : {}),
   ...(price.rate ? { rate: price.rate } : {}),
   ...sizeAsked(price),
   ...(price.ask?.length ? { ask: price.ask } : {}),

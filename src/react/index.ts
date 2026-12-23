@@ -73,6 +73,7 @@ export { Checkout, type CheckoutProps } from "./components/Checkout";
 export { ReceiptLink, type ReceiptLinkProps } from "./components/Receipt";
 export {
   Money,
+  LineAmount,
   RateTable,
   SizeInput,
   LineFieldsForm,

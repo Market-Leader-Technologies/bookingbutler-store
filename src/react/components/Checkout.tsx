@@ -3,6 +3,9 @@
 import { useId, type ReactNode } from "react";
 import {
   cartLineName,
+  hasQuotedLines,
+  isQuotedLine,
+  QUOTED_TOTALS_NOTE,
   quotedPartLabel,
   shippingChargeText,
   type Address,
@@ -14,7 +17,7 @@ import {
 import { useStoreContext } from "../context";
 import { useCart, useLocale, type CartQuoteResult } from "../useCart";
 import { useCheckout, type UseCheckoutResult } from "../useCheckout";
-import { cx, Money, Spinner } from "./primitives";
+import { cx, LineAmount, Money, Spinner } from "./primitives";
 
 const ADDRESS_FIELDS: {
   key: keyof Address;
@@ -251,8 +254,16 @@ function OrderSummary({
                 {count != null && parts.length === 0 ? ` × ${count}` : ""}
               </span>
               <span className="bb-summary__amount">
-                {amount != null ? (
-                  <Money cents={amount} currency={currency} />
+                {amount != null && q ? (
+                  <LineAmount
+                    line={
+                      parts.some((p) => isQuotedLine(p))
+                        ? { quoteStatus: "pending" }
+                        : q
+                    }
+                    cents={amount}
+                    currency={currency}
+                  />
                 ) : (
                   "—"
                 )}
@@ -261,7 +272,7 @@ function OrderSummary({
                     <span>
                       {`${part.quantity ?? ""} on ${quotedPartLabel(part, parts) || "these items"} `}
                     </span>
-                    <Money cents={part.amountCents} currency={currency} />
+                    <LineAmount line={part} currency={currency} />
                   </span>
                 ))}
               </span>
@@ -281,7 +292,7 @@ function OrderSummary({
           >
             <span className="bb-summary__name">{extra.name}</span>
             <span className="bb-summary__amount">
-              <Money cents={extra.amountCents} currency={currency} />
+              <LineAmount line={extra} currency={currency} />
             </span>
           </li>
         ))}
@@ -689,6 +700,9 @@ function TotalsFigures({
       </dl>
       {quote.taxNote && (
         <p className="bb-hint bb-totals__note">{quote.taxNote}</p>
+      )}
+      {hasQuotedLines(quote.lines ?? []) && (
+        <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
       )}
     </>
   );
