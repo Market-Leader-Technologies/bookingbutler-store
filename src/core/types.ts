@@ -50,6 +50,20 @@ export type OrderShipping = S["handlers.OrderShippingResponse"];
 export type Address = S["models.TaxAddress"];
 export type Upload = S["handlers.PublicCheckoutUploadResponse"];
 export type Order = S["handlers.PublicOrderResponse"];
+/**
+ * What a checkout answers (202) when the cart asked the shop for a quote
+ * instead of ordering: `{outcome: "quote_requested", customerEmail, shopUrl?}`.
+ * No order, no token, no `checkoutUrl`: nothing was charged, and the stored
+ * cart is finished. The shop sends its estimate from its own app.
+ */
+export type QuoteRequested = S["handlers.PublicQuoteRequestResponse"];
+/** A checkout's `outcome`: `quote_requested` (an order has none). */
+export type CheckoutOutcome = S["handlers.PublicCheckoutOutcome"];
+/**
+ * What `client.checkout` returns: an order to pay (201), or a quote request
+ * (202). Tell them apart with `isQuoteRequested`.
+ */
+export type CheckoutResult = Order | QuoteRequested;
 /** A stored cart: `{token, storeId, status, orderedAt?, updatedAt, lines}`. */
 export type StoredCart = S["handlers.PublicCartResponse"];
 /** A stored cart's line, with the listing's name and options as they are now. */
@@ -94,7 +108,9 @@ export type OrderPaymentStatus = S["models.OrderPaymentStatus"];
 /**
  * A quote or order line sold at a price the shop sets after reviewing the
  * work: `pending` while it has no amount yet (its `amountCents` is 0 and
- * means "to be quoted", never free), `set` once the shop has priced it.
+ * means "to be quoted", never free), `set` once the shop has priced it,
+ * `declined` when the customer accepted the shop's quote without it (on an
+ * order only: its 0 was never charged and never will be).
  */
 export type LineQuoteStatus = S["models.LineQuoteStatus"];
 
@@ -133,7 +149,11 @@ export const PAYMENT_TIMINGS = [
 export const LINE_QUOTE_STATUSES = [
   "pending",
   "set",
+  "declined",
 ] as const satisfies readonly LineQuoteStatus[];
+export const CHECKOUT_OUTCOMES = [
+  "quote_requested",
+] as const satisfies readonly CheckoutOutcome[];
 export const DEPOSIT_KINDS = [
   "amount",
   "percent",

@@ -72,6 +72,10 @@ export { Cart, type CartProps } from "./components/Cart";
 export { Checkout, type CheckoutProps } from "./components/Checkout";
 export { ReceiptLink, type ReceiptLinkProps } from "./components/Receipt";
 export {
+  QuoteRequestConfirmation,
+  type QuoteRequestConfirmationProps,
+} from "./components/QuoteRequestConfirmation";
+export {
   Money,
   LineAmount,
   RateTable,

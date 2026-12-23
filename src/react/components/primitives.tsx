@@ -14,11 +14,13 @@ import {
   fieldChoices,
   formatMoney,
   formatTier,
+  isDeclinedLine,
   isQuotedLine,
   isUpload,
   LENGTH_UNITS,
   measureUnitLabel,
   moneyDecimals,
+  DECLINED_LINE_TEXT,
   QUOTED_PRICE_TEXT,
   rateHasAmounts,
   sortedTiers,
@@ -69,8 +71,10 @@ export function Money({
 }
 
 /**
- * A quote or order line's amount: the server's figure, or "Quoted after
- * review" while the shop has yet to price it (its 0 is never free).
+ * A quote or order line's amount: the server's figure, "Quoted after
+ * review" while the shop has yet to price it (its 0 is never free), or
+ * "Declined", struck through, for an order line the customer left out of
+ * the shop's quote.
  */
 export function LineAmount({
   line,
@@ -88,6 +92,12 @@ export function LineAmount({
     return (
       <span className={cx("bb-quoted", className)} data-state="quoted">
         {QUOTED_PRICE_TEXT}
+      </span>
+    );
+  if (isDeclinedLine(line))
+    return (
+      <span className={cx("bb-declined", className)} data-state="declined">
+        {DECLINED_LINE_TEXT}
       </span>
     );
   return <Money cents={cents} currency={currency} className={className} />;

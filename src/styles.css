@@ -32,6 +32,7 @@
   .bb-listing,
   .bb-cart,
   .bb-checkout,
+  .bb-quote-requested,
   .bb-card {
     font-family: var(--bb-font);
     color: var(--bb-text);
@@ -822,6 +823,30 @@
     display: grid;
     gap: 6px;
     justify-items: start;
+  }
+
+  /* An order line the customer left out of the shop's quote: never billed. */
+  .bb-declined {
+    color: var(--bb-muted);
+    text-decoration: line-through;
+  }
+
+  /* ─── Quote requested ───────────────────────────────────────────────── */
+  .bb-quote-requested {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    padding: 24px 16px;
+    border: 1px solid var(--bb-border);
+    border-radius: var(--bb-radius);
+    background: var(--bb-surface);
+  }
+  .bb-quote-requested__title {
+    margin: 0;
+    font-size: 1.25rem;
+  }
+  .bb-quote-requested p {
+    margin: 0;
   }
 
   /* ─── Checkout ──────────────────────────────────────────────────────── */

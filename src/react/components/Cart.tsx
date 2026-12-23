@@ -8,6 +8,8 @@ import {
   hasQuotedLines,
   isAddonLine,
   isQuotedLine,
+  QUOTE_REQUEST_LABEL,
+  QUOTE_REQUEST_TERMS,
   QUOTED_TOTALS_NOTE,
   rateHasAmounts,
   formatLinePricing,
@@ -205,11 +207,15 @@ export function Cart({
   const working = !sizesMissing && !choicesMissing && !pricing.failed;
   const uploads = uploadsIn(lines.map((l) => l.answers));
   const currency = pricing.quote?.currency ?? cart.currency;
-  const splitsPayment = (pricing.quote?.lines ?? []).some(
-    (l) =>
-      l.paymentTiming === "deposit_at_checkout" ||
-      l.paymentTiming === "invoice_later"
-  );
+  // Asked for at checkout, not ordered: nothing is due, so no split.
+  const quoteRequest = pricing.quote?.quoteRequest === true;
+  const splitsPayment =
+    !quoteRequest &&
+    (pricing.quote?.lines ?? []).some(
+      (l) =>
+        l.paymentTiming === "deposit_at_checkout" ||
+        l.paymentTiming === "invoice_later"
+    );
   const clearLineFailure = (index: number, merged: boolean) => {
     const placed = lineFailureOf(failure);
     if (placed && (merged || placed.lineIndex === index))
@@ -672,11 +678,20 @@ export function Cart({
         )}
         <div className="bb-totals__row bb-totals__row--note">
           <dt>Total</dt>
-          <dd>Tax and delivery at checkout</dd>
+          <dd>
+            {quoteRequest
+              ? "Delivery at checkout, tax on your invoice"
+              : "Tax and delivery at checkout"}
+          </dd>
         </div>
       </dl>
-      {pricing.quote && hasQuotedLines(pricing.quote.lines ?? []) && (
-        <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+      {quoteRequest ? (
+        <p className="bb-hint bb-totals__note">{QUOTE_REQUEST_TERMS}</p>
+      ) : (
+        pricing.quote &&
+        hasQuotedLines(pricing.quote.lines ?? []) && (
+          <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+        )
       )}
       {toChoose.length > 0 && (
         <div className="bb-alert" role="alert">
@@ -724,7 +739,7 @@ export function Cart({
         )}
         {checkoutHref && (
           <Link href={checkoutHref} className="bb-button bb-button--primary">
-            Check out
+            {quoteRequest ? QUOTE_REQUEST_LABEL : "Check out"}
           </Link>
         )}
       </div>

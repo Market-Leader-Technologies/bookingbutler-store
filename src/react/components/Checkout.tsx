@@ -5,6 +5,9 @@ import {
   cartLineName,
   hasQuotedLines,
   isQuotedLine,
+  QUOTE_REQUEST_LABEL,
+  QUOTE_REQUEST_TAX_TEXT,
+  QUOTE_REQUEST_TERMS,
   QUOTED_TOTALS_NOTE,
   quotedPartLabel,
   shippingChargeText,
@@ -12,12 +15,14 @@ import {
   type CurrencyCode,
   type Order,
   type Quote,
+  type QuoteRequested,
   type ShippingOption,
 } from "@bookingbutler/store";
 import { useStoreContext } from "../context";
 import { useCart, useLocale, type CartQuoteResult } from "../useCart";
 import { useCheckout, type UseCheckoutResult } from "../useCheckout";
 import { cx, LineAmount, Money, Spinner } from "./primitives";
+import { QuoteRequestConfirmation } from "./QuoteRequestConfirmation";
 
 const ADDRESS_FIELDS: {
   key: keyof Address;
@@ -48,11 +53,21 @@ const ADDRESS_FIELDS: {
 export interface CheckoutProps {
   /** Instead of redirecting to the pay page (it is yours to redirect then). */
   onCheckout?: (checkoutUrl: string, order: Order) => void;
+  /**
+   * Called after a checkout asked the shop for a quote (no order, nothing
+   * charged). The form shows `<QuoteRequestConfirmation>` either way.
+   */
+  onQuoteRequested?: (request: QuoteRequested) => void;
   /** Where "Edit cart" links in the order summary. */
   cartHref?: string;
   className?: string;
   /** The button's text. Default "Continue to payment". */
   submitLabel?: ReactNode;
+  /**
+   * The button's text when the quote says the cart is asked for, not
+   * ordered (`quoteRequest`). Default "Request a quote".
+   */
+  requestLabel?: ReactNode;
   /** Draw the order summary (lines and their amounts). Default true. */
   showSummary?: boolean;
 }
@@ -62,21 +77,49 @@ export interface CheckoutProps {
  * and the server's totals. The total is quoted with `includeTax` only once
  * delivery is chosen and addressed; until then it says what it needs.
  * "Continue to payment" makes the order and sends the shopper to its hosted
- * pay page; the cart is emptied then.
+ * pay page; the cart is emptied then. A cart the shop has to price first
+ * (the quote's `quoteRequest`) says "Request a quote" with no payment step;
+ * submitting asks for the quote and shows a confirmation in place of the
+ * form.
  */
 export function Checkout({
   onCheckout,
+  onQuoteRequested,
   cartHref,
   className,
   submitLabel = "Continue to payment",
+  requestLabel = QUOTE_REQUEST_LABEL,
   showSummary = true,
 }: CheckoutProps) {
-  const c = useCheckout(onCheckout ? { onCheckout } : {});
+  const c = useCheckout({
+    ...(onCheckout ? { onCheckout } : {}),
+    ...(onQuoteRequested ? { onQuoteRequested } : {}),
+  });
   const cart = useCart();
   const { Link, paths } = useStoreContext();
   cartHref ??= paths.cart;
   const uid = useId().replace(/:/g, "");
   const id = (name: string) => `bb-co-${uid}-${name}`;
+
+  if (c.quoteRequested)
+    return (
+      <>
+        <QuoteRequestConfirmation
+          request={c.quoteRequested}
+          {...(className ? { className } : {})}
+        />
+        {!cart.isEmpty && (
+          // Added while the request was out: not in it, still in the cart.
+          <button
+            type="button"
+            className="bb-button bb-button--secondary"
+            onClick={c.dismissQuoteRequested}
+          >
+            Continue with the rest of your cart
+          </button>
+        )}
+      </>
+    );
 
   if (cart.isEmpty)
     return (
@@ -113,7 +156,7 @@ export function Checkout({
       }}
     >
       <h2 id={id("title")} className="bb-checkout__title">
-        Checkout
+        {c.quoteRequest ? QUOTE_REQUEST_LABEL : "Checkout"}
       </h2>
 
       {showSummary && (
@@ -150,7 +193,11 @@ export function Checkout({
           type="email"
           inputMode="email"
           autoComplete="email"
-          hint="Your receipt is sent here."
+          hint={
+            c.quoteRequest
+              ? "The shop uses this to reach you about your quote."
+              : "Your receipt is sent here."
+          }
         />
         <ContactField
           c={c}
@@ -201,7 +248,13 @@ export function Checkout({
         disabled={!c.canSubmit}
         aria-busy={c.submitting || undefined}
       >
-        {c.submitting ? "Going to payment…" : submitLabel}
+        {c.submitting
+          ? c.quoteRequest
+            ? "Sending your request…"
+            : "Going to payment…"
+          : c.quoteRequest
+            ? requestLabel
+            : submitLabel}
       </button>
     </form>
   );
@@ -655,7 +708,11 @@ function TotalsFigures({
   return (
     <>
       <dl className="bb-totals">
-        <Row label="Subtotal" cents={quote.subtotalCents} currency={cur} />
+        <Row
+          label={quote.quoteRequest ? "Estimated subtotal" : "Subtotal"}
+          cents={quote.subtotalCents}
+          currency={cur}
+        />
         {quote.shipping && (
           <div className="bb-totals__row">
             <dt>{quote.shipping.name || "Delivery"}</dt>
@@ -668,29 +725,48 @@ function TotalsFigures({
             </dd>
           </div>
         )}
-        <div className="bb-totals__row">
-          <dt>Tax</dt>
-          <dd>
-            {quote.complete && quote.taxCents != null ? (
-              <Money cents={quote.taxCents} currency={cur} />
-            ) : (
-              "Added at payment"
-            )}
-          </dd>
-        </div>
-        <Row
-          label={quote.complete ? "Total" : "Total before tax"}
-          cents={quote.totalCents}
-          currency={cur}
-          strong
-        />
-        <Row
-          label="Due today"
-          cents={quote.dueNowCents}
-          currency={cur}
-          strong
-        />
-        {(quote.balanceCents ?? 0) > 0 && (
+        {quote.quoteRequest ? (
+          // Asked for, not ordered: no tax is worked out (it is on the
+          // order's invoices), nothing is due and nothing is paid here.
+          <>
+            <div className="bb-totals__row bb-totals__row--note">
+              <dt>Tax</dt>
+              <dd>{QUOTE_REQUEST_TAX_TEXT}</dd>
+            </div>
+            <Row
+              label="Estimated total before tax"
+              cents={quote.totalCents}
+              currency={cur}
+              strong
+            />
+          </>
+        ) : (
+          <>
+            <div className="bb-totals__row">
+              <dt>Tax</dt>
+              <dd>
+                {quote.complete && quote.taxCents != null ? (
+                  <Money cents={quote.taxCents} currency={cur} />
+                ) : (
+                  "Added at payment"
+                )}
+              </dd>
+            </div>
+            <Row
+              label={quote.complete ? "Total" : "Total before tax"}
+              cents={quote.totalCents}
+              currency={cur}
+              strong
+            />
+            <Row
+              label="Due today"
+              cents={quote.dueNowCents}
+              currency={cur}
+              strong
+            />
+          </>
+        )}
+        {!quote.quoteRequest && (quote.balanceCents ?? 0) > 0 && (
           <Row
             label="Invoiced later"
             cents={quote.balanceCents}
@@ -701,8 +777,12 @@ function TotalsFigures({
       {quote.taxNote && (
         <p className="bb-hint bb-totals__note">{quote.taxNote}</p>
       )}
-      {hasQuotedLines(quote.lines ?? []) && (
-        <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+      {quote.quoteRequest ? (
+        <p className="bb-hint bb-totals__note">{QUOTE_REQUEST_TERMS}</p>
+      ) : (
+        hasQuotedLines(quote.lines ?? []) && (
+          <p className="bb-hint bb-totals__note">{QUOTED_TOTALS_NOTE}</p>
+        )
       )}
     </>
   );

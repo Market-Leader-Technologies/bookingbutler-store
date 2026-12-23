@@ -84,24 +84,65 @@ export const isQuotedLine = <T extends { quoteStatus?: LineQuoteStatus }>(
   line: T | null | undefined
 ): boolean => line?.quoteStatus === "pending";
 
+/**
+ * What an order line the customer left out of the shop's quote says in
+ * place of its amount (`quoteStatus: "declined"`).
+ */
+export const DECLINED_LINE_TEXT = "Declined";
+
+/**
+ * An order line the customer declined: they accepted the shop's quote
+ * without it. Its `amountCents` is 0 and was never charged: show
+ * `DECLINED_LINE_TEXT` (struck through), never "$0.00". Only on an order,
+ * never on a cart quote.
+ */
+export const isDeclinedLine = <T extends { quoteStatus?: LineQuoteStatus }>(
+  line: T | null | undefined
+): boolean => line?.quoteStatus === "declined";
+
 /** Whether any of these lines is still to be quoted (`isQuotedLine`). */
 export const hasQuotedLines = (
   lines: readonly ({ quoteStatus?: LineQuoteStatus } | null | undefined)[]
 ): boolean => lines.some(isQuotedLine);
 
 /**
- * A quote or order line's amount: "$25.00", or "Quoted after review" for a
- * line still to be quoted. "—" when there is no amount.
+ * A quote or order line's amount: "$25.00", "Quoted after review" for a
+ * line still to be quoted, or "Declined" for one the customer left out of
+ * the shop's quote. "—" when there is no amount.
  */
 export function lineAmountText(
   line: { amountCents?: number; quoteStatus?: LineQuoteStatus },
   currency?: CurrencyCode | string,
   options: FormatOptions = {}
 ): string {
-  return isQuotedLine(line)
-    ? QUOTED_PRICE_TEXT
-    : formatMoney(line.amountCents, currency, options);
+  if (isQuotedLine(line)) return QUOTED_PRICE_TEXT;
+  if (isDeclinedLine(line)) return DECLINED_LINE_TEXT;
+  return formatMoney(line.amountCents, currency, options);
 }
+
+// ─── Quote requests ──────────────────────────────────────────────────────────
+
+/*
+ * A cart the quote answers with `quoteRequest: true` is asked for at
+ * checkout, not ordered: the shop prices it and sends an estimate, and the
+ * customer's acceptance makes the order. Nothing is due, no card is asked
+ * for, and no tax is worked out. The quote's flag is the only signal and it
+ * is authoritative: never predict it from the cart's lines.
+ */
+
+/** The checkout button's text for a quote request. */
+export const QUOTE_REQUEST_LABEL = "Request a quote";
+
+/** Under a quote request's totals, for the whole cart. */
+export const QUOTE_REQUEST_TERMS =
+  "Nothing is charged now. The shop reviews your request and sends a quote.";
+
+/** Where the tax row would be on a quote request: it is on the invoice. */
+export const QUOTE_REQUEST_TAX_TEXT = "Tax is added on your invoice";
+
+/** The confirmation's heading and sentence after a quote request. */
+export const QUOTE_REQUESTED_TITLE = "Quote requested";
+export const QUOTE_REQUESTED_TEXT = "The shop will send your quote.";
 
 // ─── Sizes and rates ─────────────────────────────────────────────────────────
 

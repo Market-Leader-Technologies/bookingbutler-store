@@ -10,6 +10,7 @@ import {
   EMAIL_SHAPE,
   EMPTY_ADDRESS,
   isDelivered,
+  isQuoteRequested,
   lineNeedsChoice,
   lineNeedsSize,
   redirectToCheckout,
@@ -17,9 +18,11 @@ import {
   type Address,
   type CheckoutContact,
   type CheckoutField,
+  type CheckoutResult,
   type CheckoutShipping,
   type FieldErrors,
   type Order,
+  type QuoteRequested,
   type ShippingOption,
   type StoreFailure,
 } from "@bookingbutler/store";
@@ -41,6 +44,13 @@ export interface UseCheckoutOptions {
    * or a custom transition). Redirect yourself with `redirectToCheckout`.
    */
   onCheckout?: (checkoutUrl: string, order: Order) => void;
+  /**
+   * Called when the checkout asked the shop for a quote instead of making
+   * an order (a 202): nothing is charged and there is no pay page. The cart
+   * is cleared already; `quoteRequested` holds the request too, for a
+   * confirmation (`<QuoteRequestConfirmation>`).
+   */
+  onQuoteRequested?: (request: QuoteRequested) => void;
   initialContact?: Partial<CheckoutContact>;
 }
 
@@ -69,6 +79,19 @@ export interface UseCheckoutResult {
   goods: CartQuoteResult;
   /** The checkout step's quote: shipping, tax, total, due today. */
   taxed: CartQuoteResult;
+  /**
+   * The server says a checkout of this cart asks the shop for a quote and
+   * orders nothing (`quote.quoteRequest`): say "Request a quote", show no
+   * payment step and no "due today". False until a quote has answered.
+   */
+  quoteRequest: boolean;
+  /**
+   * The quote request the last submit made (a 202), until the form is used
+   * again: show a confirmation in place of the form. The cart is empty.
+   */
+  quoteRequested: QuoteRequested | null;
+  /** Leave the confirmation for the form (lines kept from during the request). */
+  dismissQuoteRequested(): void;
   sizesMissing: boolean;
   /** A line's price asks something not chosen yet ("Ink colours"). */
   choicesMissing: boolean;
@@ -90,9 +113,10 @@ export interface UseCheckoutResult {
   /**
    * Validates, makes the order and goes to the pay page. The cart stays as
    * it is: the server empties the stored cart once the order is placed, and
-   * the cart reads that back when the shopper returns.
+   * the cart reads that back when the shopper returns. A quote request
+   * (202) goes nowhere: the cart is cleared and `quoteRequested` set.
    */
-  submit(): Promise<Order | undefined>;
+  submit(): Promise<CheckoutResult | undefined>;
 }
 
 /**
@@ -110,6 +134,7 @@ export interface UseCheckoutResult {
  */
 export function useCheckout({
   onCheckout,
+  onQuoteRequested,
   initialContact,
 }: UseCheckoutOptions = {}): UseCheckoutResult {
   const { client } = useStoreContext();
@@ -126,6 +151,11 @@ export function useCheckout({
   const [methodId, setMethodId] = useState<string | undefined>();
   const [touched, setTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [quoteRequested, setQuoteRequested] = useState<QuoteRequested | null>(
+    null
+  );
+  /** The cart's lines as the confirmation found them: any change ends it. */
+  const linesAtRequest = useRef<unknown>(null);
   const refs = useRef<Partial<Record<CheckoutField, HTMLElement>>>({});
   /**
    * The last order made in this visit without a stored cart, and the request
@@ -189,11 +219,23 @@ export function useCheckout({
       !answersMissing &&
       lines.length > 0,
   });
+  // The server's word, from the newest quote that has one: never guessed
+  // from the lines (a listing can sell its items now and quote the add-on).
+  // Only a quote for the cart as it is now: a held (rate-limited) answer may
+  // be for an older cart that was a request when this one is not.
+  const quoteRequest = (taxed.quote ?? goods.quote)?.quoteRequest === true;
   const sizesMissing = lines.some(lineNeedsSize);
   const choicesMissing = lines.some(lineNeedsChoice);
   useRequiredAddonRepair(goods.failure ?? failure);
   const nameMissing = contact.name.trim() === "";
   const emailInvalid = !EMAIL_SHAPE.test(contact.email.trim());
+
+  // The confirmation lasts until the cart changes (the shopper adds
+  // something to buy next), so the form is never hidden for good.
+  useEffect(() => {
+    if (quoteRequested && lines !== linesAtRequest.current)
+      setQuoteRequested(null);
+  }, [lines, quoteRequested]);
 
   const refetchShipping = shipping.refetch;
   useEffect(() => {
@@ -276,8 +318,9 @@ export function useCheckout({
     (f) => f?.kind === "notTaking" || f?.kind === "nothingToPay"
   );
 
-  const submit = async (): Promise<Order | undefined> => {
+  const submit = async (): Promise<CheckoutResult | undefined> => {
     setTouched(true);
+    setQuoteRequested(null);
     if (submitting) return undefined;
     const lineErrors: Record<string, FieldErrors> = {};
     for (const line of lines) {
@@ -326,12 +369,10 @@ export function useCheckout({
       // order is tied to it.
       await cart.store.flush().catch(() => {});
       const cartToken = cart.store.token();
-      const body = checkoutRequest(
-        cart.store.getSnapshot(),
-        contact,
-        deliveryChoice,
-        { cartToken }
-      );
+      const sent = cart.store.getSnapshot();
+      const body = checkoutRequest(sent, contact, deliveryChoice, {
+        cartToken,
+      });
       const key = JSON.stringify(body);
       const last = lastOrder.current;
       if (!cartToken && last?.key === key && last.order.checkoutUrl) {
@@ -340,7 +381,26 @@ export function useCheckout({
         go(last.order.checkoutUrl, last.order);
         return last.order;
       }
-      const order = await client.checkout(body);
+      const result = await client.checkout(body);
+      if (isQuoteRequested(result)) {
+        // Asked for, not ordered: no pay page. The stored cart is finished,
+        // as after an order; the same checkout again would be CART_ORDERED.
+        lastOrder.current = null;
+        // Lines added while the request was out were not in it: keep them,
+        // in a new cart (the finished one's token is dropped).
+        const sentKeys = new Set(sent.lines.map(cartLineKey));
+        const added = cart.store
+          .getSnapshot()
+          .lines.filter((l) => !sentKeys.has(cartLineKey(l)));
+        cart.store.discard();
+        if (added.length) cart.store.addMany(added);
+        linesAtRequest.current = cart.store.getSnapshot().lines;
+        setTouched(false);
+        setQuoteRequested(result);
+        onQuoteRequested?.(result);
+        return result;
+      }
+      const order = result;
       const url = order.checkoutUrl;
       if (!url) {
         setFailure({
@@ -385,6 +445,9 @@ export function useCheckout({
     deliveryChoice,
     goods,
     taxed,
+    quoteRequest,
+    quoteRequested,
+    dismissQuoteRequested: () => setQuoteRequested(null),
     sizesMissing,
     choicesMissing,
     answersMissing,
