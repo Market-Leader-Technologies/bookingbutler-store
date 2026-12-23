@@ -6,6 +6,7 @@ import {
   askedChoices,
   cartLineKey,
   cartLineGroups,
+  nothingPriced,
   checkoutLabel,
   checkoutMode,
   isAddonLine,
@@ -654,18 +655,21 @@ export function Cart({
         </p>
       )}
       <dl className="bb-totals">
-        <div className="bb-totals__row">
-          <dt>Subtotal</dt>
-          <dd>
-            {subtotal != null ? (
-              <Money cents={subtotal} currency={currency} />
-            ) : working ? (
-              <Spinner label="Working out the subtotal" />
-            ) : (
-              "—"
-            )}
-          </dd>
-        </div>
+        {/* Nothing priced yet: a subtotal of 0 would read as free. */}
+        {!nothingPriced(pricing.quote) && (
+          <div className="bb-totals__row">
+            <dt>Subtotal</dt>
+            <dd>
+              {subtotal != null ? (
+                <Money cents={subtotal} currency={currency} />
+              ) : working ? (
+                <Spinner label="Working out the subtotal" />
+              ) : (
+                "—"
+              )}
+            </dd>
+          </div>
+        )}
         {pricing.quote && splitsPayment && (
           <>
             <div className="bb-totals__row">

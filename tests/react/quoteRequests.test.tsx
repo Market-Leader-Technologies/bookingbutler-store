@@ -344,3 +344,51 @@ describe("<Checkout> before the cart's quote answers", () => {
     expect(stub.calls.some((c) => c.path.endsWith("/checkout"))).toBe(false);
   });
 });
+
+describe("a quote request with nothing priced yet", () => {
+  it("draws no $0.00 subtotal or total in the cart or the checkout", async () => {
+    const cart = createCart({ storeId: STORE, storage: null });
+    cart.add(line({ quantity: 1, name: "Custom sign" }));
+    const stub = stubFetch({
+      "POST /public/stores/{id}/shipping-options": () => ({
+        body: PICKUP_ONLY,
+      }),
+      // As the live backend answers a cart of one quoted sign.
+      "POST /public/stores/{id}/quote": ({ body }) => ({
+        body: quoteFor((body as QuoteRequest).lines, {
+          quoteRequest: true,
+          subtotalCents: 0,
+          totalCents: 0,
+          dueNowCents: 0,
+          balanceCents: 0,
+          taxCents: 0,
+          ...((body as QuoteRequest).includeTax ? { complete: true } : {}),
+          lines: (body as QuoteRequest).lines.map((l) => ({
+            ...l,
+            amountCents: 0,
+            dueNowCents: 0,
+            quoteStatus: "pending" as const,
+            paymentTiming: "invoice_later" as const,
+          })),
+        }),
+      }),
+    });
+    render(
+      <StoreProvider
+        storeId={STORE}
+        baseUrl={BASE}
+        fetch={stub.fetch}
+        cart={cart}
+      >
+        <Cart />
+        <Checkout onCheckout={vi.fn()} />
+      </StoreProvider>
+    );
+    await screen.findByRole("button", { name: "Request a quote" });
+    await waitFor(() =>
+      expect(totals().textContent).toContain("Tax is added on your invoice")
+    );
+    expect(document.body.textContent).not.toContain("$0.00");
+    expect(totals().textContent).not.toContain("Estimated total");
+  });
+});

@@ -2,6 +2,7 @@
 
 import { useId, type ReactNode } from "react";
 import {
+  nothingPriced,
   cartLineGroups,
   cartLineName,
   quoteTotalsNote,
@@ -728,14 +729,17 @@ function TotalsFigures({
   currency: CurrencyCode | undefined;
 }) {
   const cur = quote.currency ?? currency;
+  const unpriced = nothingPriced(quote);
   return (
     <>
       <dl className="bb-totals">
-        <Row
-          label={quote.quoteRequest ? "Estimated subtotal" : "Subtotal"}
-          cents={quote.subtotalCents}
-          currency={cur}
-        />
+        {!unpriced && (
+          <Row
+            label={quote.quoteRequest ? "Estimated subtotal" : "Subtotal"}
+            cents={quote.subtotalCents}
+            currency={cur}
+          />
+        )}
         {quote.shipping && (
           <div className="bb-totals__row">
             <dt>{quote.shipping.name || "Delivery"}</dt>
@@ -756,12 +760,14 @@ function TotalsFigures({
               <dt>Tax</dt>
               <dd>{QUOTE_REQUEST_TAX_TEXT}</dd>
             </div>
-            <Row
-              label="Estimated total before tax"
-              cents={quote.totalCents}
-              currency={cur}
-              strong
-            />
+            {!unpriced && (
+              <Row
+                label="Estimated total before tax"
+                cents={quote.totalCents}
+                currency={cur}
+                strong
+              />
+            )}
           </>
         ) : (
           <>

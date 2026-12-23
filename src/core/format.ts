@@ -325,6 +325,19 @@ export function paysInParts(
   );
 }
 
+/**
+ * Every line of the quote waits for the shop's quote: nothing has a price
+ * yet, so its subtotal and total of 0 are "not priced", never free. Draw no
+ * money figure for them then; "To be quoted" says what the quote prices.
+ */
+export function nothingPriced(
+  quote:
+    { lines?: readonly { quoteStatus?: LineQuoteStatus }[] } | null | undefined
+): boolean {
+  const lines = quote?.lines ?? [];
+  return lines.length > 0 && waitingLines(lines).length === lines.length;
+}
+
 // ─── Sizes and rates ─────────────────────────────────────────────────────────
 
 export const LENGTH_UNITS: PricingUnit[] = ["in", "ft", "yd", "mm", "cm", "m"];
