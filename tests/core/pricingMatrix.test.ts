@@ -81,6 +81,23 @@ describe("prices from a matrix", () => {
     expect(rateHasAmounts(p.rate)).toBe(false);
     expect(priceText(p)).toBe("from $9.40");
     expect(priceText({ ...p, fromCents: undefined })).toBe("Price on quote");
+    // As the API sends a markup rate: its tiers say 0, which is no amount.
+    const markup = {
+      ...p,
+      rate: {
+        ...p.rate!,
+        cell: "markup" as const,
+        tiers: [
+          { start: 0, unitAmountCents: 0, markupBps: 4000 },
+          { start: 25, unitAmountCents: 0, markupBps: 3500 },
+        ],
+      },
+    };
+    expect(rateHasAmounts(markup.rate)).toBe(false);
+    expect(priceText(markup)).toBe("from $9.40");
+    expect(
+      priceText({ ...markup, rate: { ...markup.rate, cell: "margin" } })
+    ).toBe("from $9.40");
     // A rate with amounts still draws as before.
     expect(
       priceText({

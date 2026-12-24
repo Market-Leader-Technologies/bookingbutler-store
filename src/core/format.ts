@@ -423,10 +423,15 @@ export function formatTier(
  * Whether a rate's tiers carry amounts to draw as a price table. A price
  * worked out from cost, or that depends on more than the quantity, carries none: show its `fromCents`
  * and let the quote say the rest.
+ *
+ * A margin or markup rate (`cell`) prices from a cost the shop keeps, so its
+ * tiers' `unitAmountCents` are 0 placeholders, never amounts.
  */
 export const rateHasAmounts = (rate?: PricingRate | null): boolean =>
   !!rate &&
   !rate.columns &&
+  rate.cell !== "margin" &&
+  rate.cell !== "markup" &&
   (rate.tiers ?? []).length > 0 &&
   rate.tiers.every((t) => t.unitAmountCents != null);
 
